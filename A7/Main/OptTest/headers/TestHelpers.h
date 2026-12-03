@@ -176,6 +176,25 @@ inline LogicalTableScan *scanFor (LogicalOpPtr plan, string alias) {
 	return nullptr;
 }
 
+// the alias a scan reads, for any alias (scanAlias stops at the first '_', so it gets aliases
+// like a_b wrong): the scan's first attribute is alias_att, where att is the first attribute
+// of the base table, so the alias is what is left once "_att" is cut off the end
+inline string scanAliasOf (LogicalTableScan *scan, map <string, MyDB_TablePtr> &allTables) {
+	string first = scan->getInputTable ()->getSchema ()->getAtts ()[0].first;
+	string baseFirst = allTables[scan->getInputTable ()->getName ()]->getSchema ()->getAtts ()[0].first;
+	return first.substr (0, first.size () - baseFirst.size () - 1);
+}
+
+// the shape of a plan's join tree, as aliases: for example "((p ps) (s n))"
+inline string planShape (LogicalOpPtr op, map <string, MyDB_TablePtr> &allTables) {
+	if (op == nullptr)
+		return "null";
+	if (op->isTableScan ())
+		return scanAliasOf (op->toTableScan (), allTables);
+	return "(" + planShape (op->toJoin ()->getLeftInput (), allTables) + " " +
+		planShape (op->toJoin ()->getRightInput (), allTables) + ")";
+}
+
 // ---- building plans by hand (Stage 2) ----
 
 // a new output table named temp_N, whose schema is the named attributes, with their types

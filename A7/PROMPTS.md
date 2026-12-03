@@ -429,8 +429,236 @@ As in Stage 1, the handout gives the what; the design (what checkPlan
 verifies and how, or what the memo table's key is and why) must come from
 the student. Where this prompt does not say, ask; do not guess.
 
-<your specification for Stage 3 goes here>
+In the third phase, implement memoization. Your optimizer must behave identically with memoization on and off. SFWQuery::setMemoization(bool) turns it on/off. SFWQuery::getNumCalls () and resetNumCalls () count (and reset a counter) for the number of plans that had to be optimized “for real” and could not be answered using memoization. sqlUnitTest takes arguments --no-memo and --calls, so ./sqlUnitTest myCat . --calls < ../../Examples/Examples.sql ./sqlUnitTest myCat . --calls --no-memo < ../../Examples/Examples.sql show you the gain from memoization. Our hidden Stage 3 tests require the seven-table query to take at most 1,000 calls and ten seconds with memoization, and the five- and six-table queries to take at least ten and a hundred times fewer calls with memoization than without. The key of the memoization table is the set of tables, which is sound in terms of every call for the same set of tables asking for the same predicates and the same attributes as long as we make sure the relative order of the disjunctions is preserved. The value in the memo table matches what is returned by optimizeQueryPlan, which is the LogicalOpPtr that represents the logical query plan and the double representing the cost. The memo table is created and emptied every time you optimize a new query. If it survives from one query to the next, it could incorrectly cost certain sets of tables on different disjunctions. Some test suggestions I have include same answer with memoization on and off, call counts should be lower with memoization, memo is cleared between queries, edge cases with memoization on like self join, aliases with underscores, constant predicate, and no WHERE clause. Please propose a final set of tests in Main/OptTest/source/StudentQUnitStage3.cc, which I will approve, before you write any code.
 
-<your interactions with the AI for Stage 3 go here, as they happen>
+Here's my proposed test set for Main/OptTest/source/StudentQUnitStage3.cc. I haven't written any code yet.
 
+Two counts every expected value relies on (you can check them by hand):
+- With memoization, n tables take 2ⁿ − 1 calls. The les, and the recursion reaches every non-empty subset of the FROM clause exactly once. That gives 1, 3, 7, 15, 31, 63 and 127 calls for 1 to 7 tables.
+- Without memoization, calls(n) = 1 + Σ over every salls(|right|)). This continues Stage 1 test 16 andgives 1, 5, 37, 365, 4501, 66605 and 1149877 for 1 to 7 tables.
+
+One new helper for TestHelpers.h: planShape (plan, allTables) returns the join tree as a string of aliases, for example "((p ps) (s
+n))". The existing scanAlias cuts the alias at the f like a_b wrong. This helper works out the aliasfrom the base table's first attribute name instead. Temp-table names can't be compared between the two modes because fewer calls
+produce fewer temp tables, so the tree shape is the
+
+┌─────┬────────────────────────┬─────────────────────────────────────────────────────────────────────┐
+│  #  │          Test          │                                        What it checks                                         │
+├─────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│     │ E4 on/off (keeps the   │                                                                                               │
+│ 1   │ existing test,         │ Same cost; exactly nd exactly 37 without                            │
+│     │ tightened)             │                                                                                               │
+├─────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│     │ Same answer on and     │ For each query in Queries.h: the cost matches the listed value in both modes, planShape is    │
+│ 2   │ off, all example       │ identical, and the Plan. E7 and J7 are skipped with memoization     │
+│     │ queries                │ off, because that takes about 1.15M calls.                                                    │
+├─────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ 3   │ Exact memoized call    │ M6 = 1, M1 = 3, E4 = 7, M8 = 15, E5 = 31, E6 = 63, E7 = 127, and the matching J and M9        │
+│     │ counts                 │ variants give the s                                                 │
+├─────┼────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 4   │ Hidden-test ratios     │ E5: 4501 calls off at least 10. E6: 66605 off vs 63 on, so the      │
+│     │                        │ ratio is at least 100. Both counts are asserted exactly and the ratios checked as well.       │
+├─────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ 5   │ E7 budget              │ With memoization: at most 1000 calls (should be 127), at most 10 seconds, and the cost equals │
+│     │                        │  15202520.98…                                                       │
+├─────┼────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────┤
+│     │ Memo cleared between   │ With memoization one the same aliases {n, r} with different         │
+│ 6   │ queries (different     │ predicates. M1 must cost 155 in 3 calls, not M2's 51. Then run M2 again and expect 51.        │
+│     │ parses)                │                                                                     │
+├─────┼────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────┤
+│     │ Memo cleared between   │ Parse E4 once and othree times: on, on, off. The calls should be 7, │
+│ 7   │ optimizations of the   │  7, 37 and the cost the same each time. This catches a memo that persists in a member         │
+│     │ same object            │ variable as well as                                                 │
+├─────┼────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 8   │ Self join with         │ M5: cost matches Exeach for c1 and c2, same shape as with           │
+│     │ memoization on         │ memoization off                                                                               │
+├─────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│     │                        │ nation as a, region as b_c, nation as a_b, region as c, with join and selection predicates so │
+│ 9   │ Aliases with           │  the subsets {a, b_rently. Joined with _, both subsets would spell  │
+│     │ underscores            │ a_b_c. Checks: 15 calls, the same cost and shape with memoization off, the same cost as the   │
+│     │                        │ identical query witnd checkPlan passes.                             │
+├─────┼────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 10  │ Constant predicate     │ where (1 < 2) on na 125/3 (worked out by hand in Stage 1 test 6), 3 │
+│     │ with memoization on    │  calls, the predicate is applied at the join, and the result matches memoization off          │
+├─────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ 11  │ No WHERE clause with   │ M1: cost 155, 3 calls. M6 (one table, no predicates): cost 5, 1 call. Both match memoization  │
+│     │ memoization on         │ off.                                                                │
+└─────┴────────────────────────┴───────────────────────────────────────────────────────────────────────────────────────────────┘
+
+Let me know which tests to keep, drop or change.
+
+One decision is still open before I write the implementation in SFWQuery.cc: where the memo table is stored, and at what point it
+is created and emptied. You can answer that whenever
+
+✻ Sautéed for 1m 12s · done 9:05 PM
+
+※ recap: You're adding memoization to the optimizer foed 11 tests for StudentQUnitStage3.cc without writing any code yet. Next, please approve or change the tests, and decide where the memo table is stored and when it's emptied. (disable
+  recaps in /config)
+
+❯ i approve the tests. for the memo table, put it in S static, next to numCalls and tempTableCounter, andclear it at the start of the top-level optimizeQueryPlan
+
+  Ran 3 shell commands
+
+Now the implementation in SFWQuery.cc.
+
+⏺ Bash(python3 - <<'EOF'
+      p='Main/Execution/source/SFWQuery.cc'…)
+ A7/Main/Execution/source/SFWQuery.cc | 20 ++++++++++++++++++++
+ A7/PROMPTS.md                        |  2 +-
+ 2 files changed, 21 insertions(+), 1 deletion(-)
+Updated Main/Execution/source/SFWQuery.cc (+20 -0
+        return make_shared <MyDB_Table> (name, name, schema);
+}
+
+// the memo table: from a set of tables (by r it and that plan's cost.
+// Emptied at the start of every top-level optimizeQueryPlan call, so that a set of tables is
+// never answered with a plan built for a di
+static map <set <string>, pair <LogicalOpPtr, double>> memo;
+
+// an aliased table's attributes are named alias_att; this strips the "alias_" prefix
+static string baseAttName (string alias, str
+        return fullName.substr (alias.size () + 1);
+
+pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_TablePtr> &allTables) {
+
+        tempTableCounter = 0;
+        memo.clear ();
+
+        // the alias-keyed set of tables T: le, aliased
+        map <string, MyDB_TablePtr> aliasedTables;
+
+pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_TablePtr> &allTables,                                  MyDB_SchemaPtr totSchema, vector <Exs) {
+                                                                                                                                    // the memo key: the set of tables,
+        set <string> key;                                                                                                           for (auto &t : allTables)
+                key.insert (t.first);                                                                                               if (memoize) {
+                auto found = memo.find (key);                                                                                               if (found != memo.end ())
+                        return found->second;                                                                                       }
+                                                                                                                                    numCalls++;
+                                                                                                                                    LogicalOpPtr bestExp = nullptr;
+                        bestExp = make_shared <LogimakeTempTable (totSchema), outputStats,
+                        allDisjunctions);                                                                                                  bestCost = outputStats->get
+                if (memoize)                                                                                                                       memo[key] = make_pa
+                return make_pair (bestExp, bestCost);                                                                      … 10 more lines
+(files that changed while this command ran, by the command or by another process; a convenience view, not a review or audit      of the command)
+                                                                                                                                      n 1 shell command
+                                                                                                                                      date(Main/OptTest/headers/TestHelpers.h)
+Added 19 lines                                                                                                                     return nullptr;
+}                                                                                                                         
+// the alias a scan reads, for any alias (scanAlias stops at the first '_', so it gets aliases                             // like a_b wrong): the scan's first attribt is the first attribute
+// of the base table, so the alias is what is left once "_att" is cut off the end                                          inline string scanAliasOf (LogicalTableScanTablePtr> &allTables) {
+  string first = scan->getInputTable ()->getSchema ()->getAtts ()[0].first;                                                  string baseFirst = allTables[scan->getInpetSchema ()->getAtts ()[0].first;
+  return first.substr (0, first.size () - baseFirst.size () - 1);                                                          }
+                                                                                                                           // the shape of a plan's join tree, as alia(s n))"
+inline string planShape (LogicalOpPtr op, map <string, MyDB_TablePtr> &allTables) {                                          if (op == nullptr)
+    return "null";                                                                                                           if (op->isTableScan ())
+    return scanAliasOf (op->toTableScan (), allTables);                                                                      return "(" + planShape (op->toJoin ()->ge+ " " +
+    planShape (op->toJoin ()->getRightInput (), allTables) + ")";                                                          }
+                                                                                                                           // ---- building plans by hand (Stage 2) --
+                                                                                                                           // a new output table named temp_N, whose stes, with their types
+                                                                                                                                      n 1 shell command
+                                                                                                                                      w the tests.
+                                                                                                                                      sh(python3 - <<'PYEOF'
+      p='Main/OptTest/source/StudentQUnitStage3.cc'…)                                                                                 (eval):262: command not found: scons
+(eval):262: command not found: scons                                                                                             Updated ~/Downloads/A7/COMP432_A7/A7/Main/OptTest.cc (+239 -5)
+#include <iostream>                                                                                                         #include <map>
+#include <set>                                                                                                              #include <tuple>
+#include <vector>                                                                                                          
+#define FALLTHROUGH_INTENDED do {} while (0)                                                                               
+       
+        case 1:                                                                                                                     {
+                // an example of the format: E4 (three tables) with and without memoization must give                                       // the same cost, and memoizof calls to the recursive step.
+                // Three tables have 7 non-empty subsets, so a memoized optimizer makes 7 calls                                             // E4 (three tables) with an give the same cost.  Three tables
+                // have 7 non-empty subsets, so a memoized optimizer makes 7 calls; brute force makes                                       // calls (3) = 1 + 6 * (1 +
+                cout << "TEST 1...E4 with and without memoization..." << flush;                                                             Optimized with (allTables, q
+                Optimized without (allTables, query ("E4").sql, false);                                                    
+                if (with.ok () && without.ok ()) {                                                                                                 cout << with.calls out.calls << " without" << endl;
+                        QUNIT_IS_TRUE (closeEnough (with.cost, without.cost, 1e-6));                                                               QUNIT_IS_TRUE (with
+                        QUNIT_IS_TRUE (without.calls > with.calls);                                                                                QUNIT_IS_EQUAL (wit
+                        QUNIT_IS_EQUAL (without.calls, 37L);                                                                               }
+        }                                                                                                                          FALLTHROUGH_INTENDED;
+        if (runOne) break;                                                                                                
+        case 2:                                                                                                                    {
+                // every example query: the cost from Examples.sql both ways, the same join tree both                                      // ways, and the memoized pand J7 are not run without
+                // memoization (calls (7) = 1149877 brute-force calls)                                                                     cout << "TEST 2...same answation..." << endl;
+                for (auto &q : allQueries ()) {                                                                                                    cout << "    " << q
+… 222 more lines                                                                                                                 Allowed by auto mode classifier
+                                                                                                                                      n 5 shell commands
+                                                                                                                                      ill building: scons isn't installed, so I'm compilt a clash between parser headers.
+                                                                                                                                      n 5 shell commands
+                                                                                                                                      erything passes. Next I'll check that the clearingI'll build once with memo.clear () removed, then putthe file back.                                                                                                                     
+  Ran 2 shell commands                                                                                                               
+Memoization is in, and all 11 approved Stage 3 tests pass (199 checks, 0 failed). The Stage 1, Stage 2 and provided tests still     ss too (186, 67 and 16 checks).
+                                                                                                                                    in/Execution/source/SFWQuery.cc
+- The table: a file-scope static map <set <string>, pair <LogicalOpPtr, double>> memo, next to numCalls and tempTableCounter. Each  value is the same plan-and-cost pair that optimize
+- Clearing: memo.clear () runs at the start of the top-level optimizeQueryPlan, right after tempTableCounter = 0.                   Lookup: the recursive step builds the key from its is on and the key is already in the table, itreturns the stored pair before numCalls++, so answers taken from the memo aren't counted. Both the one-table case and the         multi-table case store their result before returni
+- Off means off: with memoization off, the table is never read or written, so the optimizer behaves exactly as it did after         Stage 1.
+- Key detail: your prompt said the key is "the set of tables", and I wrote that as a std::set of the aliases. That's why aliases    with underscores can't collide (test 9).
+                                                                                                                                    in/OptTest/headers/TestHelpers.h
+- I added scanAliasOf, which reads an alias correctly even when it contains _, and planShape, which turns a plan's join tree into a string so the on and off plans can be compared.
+                                                                                                                                    in/OptTest/source/StudentQUnitStage3.cc
+- Tests 1–11 as you approved them.                                                                                                 
+Results                                                                                                                             sqlUnitTest --calls on Examples.sql: with memoizat queries take 31, 63 and 127 calls; without it theytake 4,501, 66,605 and 1,149,877. That's about 145× and 1,057× fewer calls for five and six tables, well past the required 10×    and 100×.
+- Seven-table query: E7 takes 127 calls and 0.13 s with memoization, against 19 s without.                                          Checking the clearing tests can fail: I built onced. Test 6 then gave M1 a cost of 51 instead of 155,and test 7's second run made 0 calls instead of 7, so both tests failed as they should. I then put SFWQuery.cc back, and the diff above is the final code.
+                                                                                                                                    ild: scons isn't installed here, so I compiled witratchpad, using the SConstruct's flags (-std=c++14-Wall -g -O0). The only warnings came from existing code, none from these files. Please rebuild once with scons (option 5, and      tion 1 for sqlUnitTest) to confirm.
+                                                                                                                                    OMPTS.md also shows as modified, but I didn't chand.
+                                                                                                                                      ked for 5m 23s · done 9:28 PM
+                                                                                                                                      cap: You're doing Stage 3 of A7, adding memoizatiomplemented and all 11 approved tests pass, withearlier stages unaffected. Next, rebuild with scons (options 5 and 1) to confirm, since I compiled by hand. (disable recaps in      onfig)
+                                                                                                                                      will describe two breaking changes to you. apply oour suites after each breaking change, verify thatthere is a test that finds the error, and undo the breaking change before the next mutation. first is remove the memoTable.clear     at the start of the top-level optimizeQueryPlan. above the memo lookup.
+                                                                                                                                      ll apply each mutation to a backup-protected SFWQuuites, run them, then restore the file. One note: the clear call is spelled memo.clear () in the code, not memoTable.clear (), so that's the line I'll remove.                           
+  Ran 2 shell commands                                                                                                               
+Mutation 1 is caught. Now mutation 2.                                                                                              
+  Ran 2 shell commands                                                                                                               
+Both mutations were caught by the Stage 3 suite. After each one I put SFWQuery.cc back and checked it matched the saved copy byte   r byte, so the source is exactly as before. For earan all four suites: Stage 1, Stage 2, Stage 3 andthe provided OptQUnit.cc.                                                                                                          
+Mutation 1: remove memo.clear () (it's called memo in the code, not memoTable)                                                     
+┌──────────┬──────────────────────────┐                                                                                              Suite   │          Result          │
+├──────────┼──────────────────────────┤                                                                                             Stage 1  │ FAILED, 44 of 186 checks │
+├──────────┼──────────────────────────┤                                                                                             Stage 2  │ FAILED, 20 of 67         │
+├──────────┼──────────────────────────┤                                                                                             Stage 3  │ FAILED, 68 of 199        │
+├──────────┼──────────────────────────┤                                                                                             OptQUnit │ FAILED, 5 of 16          │
+└──────────┴──────────────────────────┘                                                                                            
+- Tests 6 and 7 were written for this bug, and both catch it. Test 6 got costs 31, 31, 31 where it expects 51, 155, 51: every query in it was answered from plans left over by earlier 37 calls where it expects 7, 7, 37, sore-optimizing the same query did no real work.
+- Stage 3 tests 2, 3, 4, 8, 10 and 11 also fail. Eacueries in the same process, so it picks up staleplans.
+- Tests 1, 5 and 9 still pass. Test 1 runs first, so Tests 5 and 9 use sets of aliases that no earlierquery used.
+
+Mutation 2: move numCalls++ above the memo lookup
+
+┌──────────┬───────────────────┐
+│  Suite   │      Result       │
+├──────────┼───────────────────┤
+│ Stage 1  │ OK, 186/186       │
+├──────────┼───────────────────┤
+│ Stage 2  │ OK, 67/67         │
+├──────────┼───────────────────┤
+│ Stage 3  │ FAILED, 24 of 199 │
+├──────────┼───────────────────┤
+│ OptQUnit │ OK, 16/16         │
+└──────────┴───────────────────┘
+
+- Only the Stage 3 suite catches this one. Plans and costs are unchanged; only the count is wrong, because answers taken from the
+  memo now get counted too.
+- Every Stage 3 test that checks an exact memoized count fails (tests 1, 3, 4, 5, 6, 7, 8, 9, 10 and 11). For example, E4 makes 25
+  calls instead of 7. The 5-, 6- and 7-table queriesalls instead of 31, 63 and 127.
+- Test 4's six-table ratio check fails. E6 has 66605 / 1205 ≈ 55× fewer calls, short of the required 100×, so the hidden test would
+  likely catch this too. The five-table ratio, 4501 the 10× bar, and so does E7's 127 → 3865, whichstays under the 1,000-call limit only in the correct version: at 3865 calls the mutant fails test 5's ≤ 1000 check.
+- The provided OptQUnit.cc misses it, because it onlt least 10× on its query. Of all four suites, onlythe exact counts in Stage 3 catch this bug.
+
+The mutant binaries were built in my scratchpad with clang++; nothing in the repo was left modified and nothing is committed.
+
+✻ Cogitated for 2m 9s · done 9:52 PM
+
+※ recap: Stage 3 memoization is implemented, all 11 tests pass, and the Stage 3 suite caught both breaking changes you described,
+  with the source restored afterward. Next, rebuild wi to confirm the hand-built results. (disable recapsin /config)
+
+❯ export our conversation to /AILog
+
+I can't export this conversation myself, because /export is a built-in Claude Code command and only you can run it. To save it next
+to the Stage 1 and 2 log, type:
+
+/export AILog/stage3.txt
+
+This assumes "/AILog" means the A7/AILog folder, whenot a folder at the root of your disk. The currentdirectory is A7, so the relative path lands there. If /export asks where to save, choose the file option and give that same path.
+
+✻ Sautéed for 6s · done 10:20 PM
+
+❯ /export AILog/stage3.txt
+  ⎿  Conversation exported to: /Users/lulu/Downloads/A7/COMP432_A7/A7/AILog/stage3.txt
 ----------------------------------------------------------------------

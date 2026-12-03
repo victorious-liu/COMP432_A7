@@ -26,6 +26,11 @@ static MyDB_TablePtr makeTempTable (MyDB_SchemaPtr schema) {
 	return make_shared <MyDB_Table> (name, name, schema);
 }
 
+// the memo table: from a set of tables (by alias) to the best plan for it and that plan's cost.
+// Emptied at the start of every top-level optimizeQueryPlan call, so that a set of tables is
+// never answered with a plan built for a different query's predicates
+static map <set <string>, pair <LogicalOpPtr, double>> memo;
+
 // an aliased table's attributes are named alias_att; this strips the "alias_" prefix
 static string baseAttName (string alias, string fullName) {
 	return fullName.substr (alias.size () + 1);
@@ -45,6 +50,7 @@ static bool anyReferencesAtt (vector <ExprTreePtr> &exprs, string alias, string 
 pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_TablePtr> &allTables) {
 
 	tempTableCounter = 0;
+	memo.clear ();
 
 	// the alias-keyed set of tables T: each value is the base table, aliased
 	map <string, MyDB_TablePtr> aliasedTables;
@@ -74,6 +80,16 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_TablePtr> &allTables,
 	MyDB_SchemaPtr totSchema, vector <ExprTreePtr> &allDisjunctions) {
 
+	// the memo key: the set of tables, by alias
+	set <string> key;
+	for (auto &t : allTables)
+		key.insert (t.first);
+	if (memoize) {
+		auto found = memo.find (key);
+		if (found != memo.end ())
+			return found->second;
+	}
+
 	numCalls++;
 
 	LogicalOpPtr bestExp = nullptr;
@@ -86,6 +102,8 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 		bestExp = make_shared <LogicalTableScan> (inputSpec, makeTempTable (totSchema), outputStats,
 			allDisjunctions);
 		bestCost = outputStats->getTupleCount ();
+		if (memoize)
+			memo[key] = make_pair (bestExp, bestCost);
 		return make_pair (bestExp, bestCost);
 	}
 
@@ -154,6 +172,8 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 		}
 	}
 
+	if (memoize)
+		memo[key] = make_pair (bestExp, bestCost);
 	return make_pair (bestExp, bestCost);
 }
 
