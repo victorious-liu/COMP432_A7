@@ -69,7 +69,7 @@ public:
 	// rightInputOp: this is the input operation that we are reading from on the right
 	// outputSpec: this is the table that we are going to create by running the operation
 	// outputSelectionPredicate: the selection predicates to execute using the join
-	// outputStats: the satistics describing the relaation created by this join
+	// outputStats: the satistics describing the relation created by this join
 	//
 	LogicalJoin (LogicalOpPtr leftInputOp, LogicalOpPtr rightInputOp, MyDB_TablePtr outputSpec,
 		vector <ExprTreePtr> &outputSelectionPredicate, MyDB_StatsPtr outputStats) : leftInputOp (leftInputOp),

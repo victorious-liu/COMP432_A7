@@ -1,0 +1,3115 @@
+
+❯ <ide_selection>The user selected the lines 40 to 127 from
+  /Users/victorialiu/Coding__Projects/comp530/COMP432_A7/A7/PROMPTS.md:
+  This is Stage 1 of COMP 530 (Database System Implementation) Assignment 7
+  at Rice University. This assignment is being completed for academic purposes
+  by a student, with the help of an AI tool. The AI tool must restrict any code
+  or documentation it develops to the tasks directly requested in the remainder
+  of this prompt, and must complete those tasks using only general knowledge of
+  database systems and C++, the assignment handout, and the distributed code
+  base: no web search, and no code repositories. Where the handout leaves a
+  design decision open and this prompt does not settle it, the tool must ask
+  the
+  student rather than choose. When it asks, it must ask only: name the decision
+  that is open and stop. It must not list candidate answers, hint at what the
+  handout or the code base suggests, or propose a default for the student to
+  approve; the answer must be the student's own. Any other questions or
+  clarifications needed to complete the task must be directed back to the
+  student who wrote this prompt.
+  In Stage 1, development is restricted to the following existing files:
+    - Main/Execution/source/SFWQuery.cc
+    - Main/OptTest/headers/TestHelpers.h
+    - Main/OptTest/source/StudentQUnitStage1.cc
+
+  New header and source files may be created as necessary under
+  Main/Execution/headers, Main/Execution/source and Main/OptTest/headers (the
+  build picks them up automatically). No other existing file may be changed --
+  in particular not SFWQuery.h, MyDB_LogicalOps.h, MyDB_Stats.h, MyDB_Stats.cc,
+  ExprTree.h, anything under Main/SQL, and nothing under Main/Catalog,
+  Main/Record, Main/DatabaseTable or Main/BufferMgr -- and test code goes only
+  in the stage's StudentQUnitStage1.cc file.
+
+  The student may paste the handout's pseudocode for the optimizer into this
+  prompt. The pseudocode is the algorithm, not the specification: it names
+  roles (the set of tables T, the CNF C, the attributes A, getStats,
+  allSubsets, "refers only to the left") and the specification is the
+  student's mapping of each role onto a specific MyDB type, method or value,
+  with the reason. If the prompt does not state the mapping for a role, do not
+  infer it from the code base: list the unmapped roles and ask the student,
+  one question per role, before writing any code. Mapping decisions you make
+  yourself, even obvious ones, do not count for the student.
+
+  Here is the handout's pseudocode, and I will paste the specification after
+  it:
+  Optimize (CNF C, set of tables T, set of atts A, stats S)
+  returns (RAexp, stats for that expression, cost of that expression)
+
+  bestExp = empty; bestStats = empty; bestCost = huge
+
+  if (|T| = 1)
+  // one table: scan it, apply C, project onto A
+  let R be the one table in T
+  bestExp = project_A (select_C (R))
+  bestStats = getStats (bestExp, S) // T and V for bestExp, from S
+  bestCost = bestStats.T
+
+  else
+  // more than one table: try every way to break T into a left and a right
+  for each T’ in allSubsets (T), T’ not empty and not all of T:
+  left = T’, right = T - T’
+
+  leftCNF = the disjunctions in C that refer only to tables in left
+  rightCNF = the disjunctions in C that refer only to tables in right
+  topCNF = all of the other disjunctions in C
+
+  leftAtts = atts (left) intersect (A union atts (topCNF))
+  rightAtts = atts (right) intersect (A union atts (topCNF))
+
+  (leftExp, leftStats, leftCost) = Optimize (leftCNF, left, leftAtts, S)
+  (rightExp, rightStats, rightCost) = Optimize (rightCNF, right, rightAtts, S)
+
+  myExp = project_A (leftExp join_topCNF rightExp)
+  myStats = getStats (myExp, leftStats union rightStats)
+
+  if (myStats.T + leftCost + rightCost < bestCost)
+  bestExp = myExp; bestStats = myStats
+  bestCost = myStats.T + leftCost + rightCost
+
+  return (bestExp, bestStats, bestCost)
+
+  The C++ value that holds the set of tables being optimized is vector <pair
+  <string, string>> tablesToProcess. In the top level, it is keyed by the table
+  name to be used for lookup in map <string, MyDB_TablePtr> &allTables, but in
+  the recursive step it is keyed by alias. vector <ExprTreePtr>
+  allOnDisjunctions holds the CNF, and the top-level CNF comes from vector
+  <ExprTreePtr> allDisjunctions. The relative order of its disjunctions must be
+  preserved every time it is split into leftCNF, rightCNF, and topCNF because
+  we use MyDB_Stats to calculate cost, and costJoin is order sensitive, since
+  it relies on the assumption that uses the first equality in the list it is
+  given as the join predicate and costs the rest as selections. We can know if
+  a disjunction in C only refers to tables in left/right with the `bool
+  referencesTable (string alias)` function in ExprTree. If a disjunction
+  doesn’t mention any table, it can belong in the topCNF. totSchema holds the
+  set of attributes needed. Their names are each of their aliases concatenated
+  with the attribute name by an underscore, and the top-level A comes from all
+  the attributes in SELECT and GROUP BY clauses. The leftAtts and rightAtts are
+  computed from A and topCNF using referencesAtt in ExprTree. An attribute of
+  a left table is added to leftAtts only if it's in A or if it’s in topCNF, and
+  same with the right side. For a scan, construct a MyDB_Stats from the table
+  and call costSelection from it with the argument allDisjunctions. For a join,
+  call costJoin on leftStats with the arguments topCNF and rightStats. Since
+  we are using a brute force approach that will be optimized later, we just
+  care about finding all of the subsets of tables (which will be the “left”
+  side, and the “right” side will be its complement of the tables not in the
+  subset) for now. The arguments of LogicalTableScan comes from:
+  inputSpec: the aliased base table
+  outputSpec: a new MyDB_Table whose schema is totSchema
+  outputStats: (inputSpec)->costSelection (allDisjunctions)
+  selectionPred: allDisjunctions
+  The arguments of LogicalJoin comes from:
+  leftInputOp: the pointer returned by the recursive call on the left part
+  (leftTables, leftAtts, leftCNF)
+  rightInputOp: the pointer returned by the recursive call on the right part
+  (rightTables, rightAtts, rightCNF)
+  outputSpec: a new MyDB_Table whose schema is totSchema
+  outputSelectionPredicate: topCNF
+  outputStats: leftOp->getStats ()->costJoin (topCNF, rightOp->getStats ())
+  In terms of how the output tables are named, you can do something like
+  temp_table_X, where X is a counter for every new query that increments for
+  every new temp table that is created. The optimizeQueryPlan returns a pair of
+  LogicalOpPtr and double, representing the root op of the best query plan for
+  that subproblem and the cost of it, respectively. The top-level
+  optimizeQueryPlan (allTables) needs to initialize the top-level A, top-level
+  CNF, and the alias-keyed table before the recursion starts. In terms of edge
+  cases, a query with no WHERE clause means allDisjunctions is empty and
+  optimizeQueryPlan should still work, just with potentially empty partitions.
+  Two tables with no predicate linking them means topCNF doesn’t contain any
+  equality between the two sides. This means costJoin has to assume the worst
+  case and treat it as a cross product, and the optimizers have to consider
+  these splits. The attributes of a table that appears in the FROM and WHERE
+  clauses but not in SELECT or GROUP BY won’t appear in the final output schema
+  (top-level A), but only the subparts that need it. The same table under two
+  aliases should also work as usual since the recursive step uses alias-keyed
+  table so they will just be treated as independent tables. numCalls should be
+  incremented in the recursive optimizeQueryPlan, if the memo lookup fails.
+
+  Some test suggestions I have include testing a base case with only one table
+  present, checking how the order of multiple tables would affect the cost
+  output, testing out cases when the disjunction doesn't mention any table (it
+  should go into the top CNF), cases where attributes returned aren't in the
+  disjunction, cases wehere the disjunction features attributes not in the
+  return schema, and more. Please propose a final set of tests in
+  Main/OptTest/source/StudentQUnitStage1.cc, which I will approve, before you
+  write any code.
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ This is Stage 1 of COMP 530 (Database System Implementation) Assignment 7
+  at Rice University. This assignment is being completed for academic purposes
+  by a student, with the help of an AI tool. The AI tool must restrict any code
+  or documentation it develops to the tasks directly requested in the remainder
+  of this prompt, and must complete those tasks using only general knowledge of
+  database systems and C++, the assignment handout, and the distributed code
+  base: no web search, and no code repositories. Where the handout leaves a
+  design decision open and this prompt does not settle it, the tool must ask
+  the
+  student rather than choose. When it asks, it must ask only: name the decision
+  that is open and stop. It must not list candidate answers, hint at what the
+  handout or the code base suggests, or propose a default for the student to
+  approve; the answer must be the student's own. Any other questions or
+  clarifications needed to complete the task must be directed back to the
+  student who wrote this prompt.
+  In Stage 1, development is restricted to the following existing files:
+    - Main/Execution/source/SFWQuery.cc
+    - Main/OptTest/headers/TestHelpers.h
+    - Main/OptTest/source/StudentQUnitStage1.cc
+
+  New header and source files may be created as necessary under
+  Main/Execution/headers, Main/Execution/source and Main/OptTest/headers (the
+  build picks them up automatically). No other existing file may be changed --
+  in particular not SFWQuery.h, MyDB_LogicalOps.h, MyDB_Stats.h, MyDB_Stats.cc,
+  ExprTree.h, anything under Main/SQL, and nothing under Main/Catalog,
+  Main/Record, Main/DatabaseTable or Main/BufferMgr -- and test code goes only
+  in the stage's StudentQUnitStage1.cc file.
+
+  The student may paste the handout's pseudocode for the optimizer into this
+  prompt. The pseudocode is the algorithm, not the specification: it names
+  roles (the set of tables T, the CNF C, the attributes A, getStats,
+  allSubsets, "refers only to the left") and the specification is the
+  student's mapping of each role onto a specific MyDB type, method or value,
+  with the reason. If the prompt does not state the mapping for a role, do not
+  infer it from the code base: list the unmapped roles and ask the student,
+  one question per role, before writing any code. Mapping decisions you make
+  yourself, even obvious ones, do not count for the student.
+
+  Here is the handout's pseudocode, and I will paste the specification after
+  it:
+  Optimize (CNF C, set of tables T, set of atts A, stats S)
+  returns (RAexp, stats for that expression, cost of that expression)
+
+  bestExp = empty; bestStats = empty; bestCost = huge
+
+  if (|T| = 1)
+  // one table: scan it, apply C, project onto A
+  let R be the one table in T
+  bestExp = project_A (select_C (R))
+  bestStats = getStats (bestExp, S) // T and V for bestExp, from S
+  bestCost = bestStats.T
+
+  else
+  // more than one table: try every way to break T into a left and a right
+  for each T’ in allSubsets (T), T’ not empty and not all of T:
+  left = T’, right = T - T’
+
+  leftCNF = the disjunctions in C that refer only to tables in left
+  rightCNF = the disjunctions in C that refer only to tables in right
+  topCNF = all of the other disjunctions in C
+
+  leftAtts = atts (left) intersect (A union atts (topCNF))
+  rightAtts = atts (right) intersect (A union atts (topCNF))
+
+  (leftExp, leftStats, leftCost) = Optimize (leftCNF, left, leftAtts, S)
+  (rightExp, rightStats, rightCost) = Optimize (rightCNF, right, rightAtts, S)
+
+  myExp = project_A (leftExp join_topCNF rightExp)
+  myStats = getStats (myExp, leftStats union rightStats)
+
+  if (myStats.T + leftCost + rightCost < bestCost)
+  bestExp = myExp; bestStats = myStats
+  bestCost = myStats.T + leftCost + rightCost
+
+  return (bestExp, bestStats, bestCost)
+
+  The C++ value that holds the set of tables being optimized is vector <pair
+  <string, string>> tablesToProcess. In the top level, it is keyed by the table
+  name to be used for lookup in map <string, MyDB_TablePtr> &allTables, but in
+  the recursive step it is keyed by alias. vector <ExprTreePtr>
+  allOnDisjunctions holds the CNF, and the top-level CNF comes from vector
+  <ExprTreePtr> allDisjunctions. The relative order of its disjunctions must be
+  preserved every time it is split into leftCNF, rightCNF, and topCNF because
+  we use MyDB_Stats to calculate cost, and costJoin is order sensitive, since
+  it relies on the assumption that uses the first equality in the list it is
+  given as the join predicate and costs the rest as selections. We can know if
+  a disjunction in C only refers to tables in left/right with the `bool
+  referencesTable (string alias)` function in ExprTree. If a disjunction
+  doesn’t mention any table, it can belong in the topCNF. totSchema holds the
+  set of attributes needed. Their names are each of their aliases concatenated
+  with the attribute name by an underscore, and the top-level A comes from all
+  the attributes in SELECT and GROUP BY clauses. The leftAtts and rightAtts are
+  computed from A and topCNF using referencesAtt in ExprTree. An attribute of
+  a left table is added to leftAtts only if it's in A or if it’s in topCNF, and
+  same with the right side. For a scan, construct a MyDB_Stats from the table
+  and call costSelection from it with the argument allDisjunctions. For a join,
+  call costJoin on leftStats with the arguments topCNF and rightStats. Since
+  we are using a brute force approach that will be optimized later, we just
+  care about finding all of the subsets of tables (which will be the “left”
+  side, and the “right” side will be its complement of the tables not in the
+  subset) for now. The arguments of LogicalTableScan comes from:
+  inputSpec: the aliased base table
+  outputSpec: a new MyDB_Table whose schema is totSchema
+  outputStats: (inputSpec)->costSelection (allDisjunctions)
+  selectionPred: allDisjunctions
+  The arguments of LogicalJoin comes from:
+  leftInputOp: the pointer returned by the recursive call on the left part
+  (leftTables, leftAtts, leftCNF)
+  rightInputOp: the pointer returned by the recursive call on the right part
+  (rightTables, rightAtts, rightCNF)
+  outputSpec: a new MyDB_Table whose schema is totSchema
+  outputSelectionPredicate: topCNF
+  outputStats: leftOp->getStats ()->costJoin (topCNF, rightOp->getStats ())
+  In terms of how the output tables are named, you can do something like
+  temp_table_X, where X is a counter for every new query that increments for
+  every new temp table that is created. The optimizeQueryPlan returns a pair of
+  LogicalOpPtr and double, representing the root op of the best query plan for
+  that subproblem and the cost of it, respectively. The top-level
+  optimizeQueryPlan (allTables) needs to initialize the top-level A, top-level
+  CNF, and the alias-keyed table before the recursion starts. In terms of edge
+  cases, a query with no WHERE clause means allDisjunctions is empty and
+  optimizeQueryPlan should still work, just with potentially empty partitions.
+  Two tables with no predicate linking them means topCNF doesn’t contain any
+  equality between the two sides. This means costJoin has to assume the worst
+  case and treat it as a cross product, and the optimizers have to consider
+  these splits. The attributes of a table that appears in the FROM and WHERE
+  clauses but not in SELECT or GROUP BY won’t appear in the final output schema
+  (top-level A), but only the subparts that need it. The same table under two
+  aliases should also work as usual since the recursive step uses alias-keyed
+  table so they will just be treated as independent tables. numCalls should be
+  incremented in the recursive optimizeQueryPlan, if the memo lookup fails.
+
+  Some test suggestions I have include testing a base case with only one table
+  present, checking how the order of multiple tables would affect the cost
+  output, testing out cases when the disjunction doesn't mention any table (it
+  should go into the top CNF), cases where attributes returned aren't in the
+  disjunction, cases wehere the disjunction features attributes not in the
+  return schema, and more. Please propose a final set of tests in
+  Main/OptTest/source/StudentQUnitStage1.cc, which I will approve, before you
+  write any code.
+
+⏺ I'll read the relevant code first so I can propose the tests.
+
+  Searched for 1 pattern, listed 2 directories, ran 4 shell commands (ctrl+o to expand)
+
+⏺ I've reviewed the optimizer interface, MyDB_Stats, the catalog statistics, and
+  the example queries. Next I'm checking whether the parser and semantic check
+  accept a predicate with no table, since one proposed test depends on it.
+  · summary
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+⏺ I've read the code but haven't written any yet. First, the decisions your spec
+  leaves open. Then the proposed tests for you to approve or reject.
+
+  Heads-up: the working tree already has comment-only edits in three files your
+  preamble says not to change: MyDB_LogicalOps.h, MyDB_Stats.h and
+  MyDB_Stats.cc. I won't touch them. You may want to revert them before you
+  submit.
+
+  Open decisions
+
+  Please answer these before I write code. Each one names a decision your spec
+  doesn't settle.
+
+  1. Top-level CNF. Your spec says both that allOnDisjunctions holds the CNF and
+     that the top-level CNF comes from allDisjunctions. Which predicates make
+     up the top-level CNF, and in what order?
+  2. Top-level A. Your spec says A is "all the attributes in SELECT and GROUP
+     BY". How is it decided which attributes appear in those expressions?
+  3. numCalls in Stage 1. Your spec says to increment it "if the memo lookup
+     fails", but Stage 1 has no memo table. When is it incremented in Stage 1?
+  4. Attribute types in totSchema. Your spec gives each attribute's name but not
+     its type. Where does the type come from?
+  5. Storage location of temp tables. The MyDB_Table constructor needs a storage
+     location. What is it for the temp_table_X tables?
+
+  Proposed tests in StudentQUnitStage1.cc
+
+  Expected costs come from Examples.sql or from my own hand arithmetic on myCat
+  and MyDB_Stats. None come from running the code. The relevant stats: nation
+  has 25 tuples, with V = 25 / 25 / 5 / 25 for nationkey / name / regionkey /
+  comment. Region has 5 tuples, with V = 5 for each attribute.
+
+  Plan-shape checks use new helpers in TestHelpers.h: collect the scans, collect
+  the joins, sum the tuple counts, and get an op's schema attribute names.
+  checkPlan is a Stage 2 stub, so no test calls o.check().
+
+  #: 1
+  What it tests: One table with GROUP BY (the existing test)
+  Query: E2
+  Expected: cost 666801.67; root is a scan
+  ────────────────────────────────────────
+  #: 2
+  What it tests: One table with no WHERE (empty CNF)
+  Query: M6
+  Expected: cost 5; one scan with 0 predicates; output schema = {r_r_name}
+  ────────────────────────────────────────
+  #: 3
+  What it tests: One table with several selections
+  Query: E1
+  Expected: cost 1; the scan holds all 3 predicates
+  ────────────────────────────────────────
+  #: 4
+  What it tests: Two tables with no predicate at all (cross product)
+  Query: M1
+  Expected: cost 155 = 25 + 5 + 125; root join has 0 predicates
+  ────────────────────────────────────────
+  #: 5
+  What it tests: A one-table selection is pushed down under a cross product
+  Query: M2
+  Expected: cost 51 = 25 + 1 + 25; the r scan holds r_name = "AMERICA", the
+    join holds nothing
+  ────────────────────────────────────────
+  #: 6
+  What it tests: A disjunction that mentions no table goes to topCNF
+  Query: select n.n_name, r.r_name from nation as n, region as r where (1 < 2)
+  Expected: cost 25 + 5 + 125/3 = 71.667; join holds the predicate, neither
+    scan does (if it were pushed into a scan, cost would be 55)
+  ────────────────────────────────────────
+  #: 7
+  What it tests: A disjunction over two tables stays at the join
+  Query: M3
+  Expected: cost 35 = 25 + 5 + 5; both predicates at the join, none in the
+    scans
+  ────────────────────────────────────────
+  #: 8a
+  What it tests: CNF order is preserved: equality between the regionkeys first
+  Query: select n.n_name from nation as n, region as r where (n.n_regionkey =
+    r.r_regionkey) and (r.r_name = n.n_name)
+  Expected: cost 35 (join on regionkey gives 25, then the selection on r_name
+    divides by 5)
+  ────────────────────────────────────────
+  #: 8b
+  What it tests: Same predicates in the opposite order
+  Query: ... where (r.r_name = n.n_name) and (n.n_regionkey = r.r_regionkey)
+  Expected: cost 31 (join on name gives 5, then the selection on n_regionkey
+    divides by 5)
+  ────────────────────────────────────────
+  #: 9
+  What it tests: A table that appears only in WHERE: its attributes leave its
+    scan only if topCNF needs them
+  Query: M4
+  Expected: cost 10401 = 1 + 10000 + 400; n scan outputs {n_n_nationkey}; s
+    scan outputs {s_s_name, s_s_nationkey}; root outputs {s_s_name}
+  ────────────────────────────────────────
+  #: 10
+  What it tests: A selected attribute that appears in no disjunction
+  Query: select n.n_comment from nation as n, region as r where (n.n_regionkey
+    = r.r_regionkey)
+  Expected: cost 55 = 25 + 5 + 25; r scan outputs {r_r_regionkey}; n scan
+    outputs {n_n_comment, n_n_regionkey}; root outputs {n_n_comment}
+  ────────────────────────────────────────
+  #: 11
+  What it tests: Self join (same table under two aliases)
+  Query: M5
+  Expected: cost 155929.53; two scans, input names c1 and c2
+  ────────────────────────────────────────
+  #: 12
+  What it tests: Multi-table example costs
+  Query: E3, E4, E5, E6, M7, M8
+  Expected: the Examples.sql costs
+  ────────────────────────────────────────
+  #: 13
+  What it tests: JOIN ... ON gives the same cost as the comma form
+  Query: J3–J6 and M9, against E3–E6 and M8
+  Expected: equal costs (depends on your answer to question 1)
+  ────────────────────────────────────────
+  #: 14
+  What it tests: The best plan can be bushy
+  Query: M8
+  Expected: root is a join and both of its children are joins
+  ────────────────────────────────────────
+  #: 15
+  What it tests: Cost bookkeeping, over every query used above
+  Query: all of the above
+  Expected: sum of every op's tuple count = o.cost; each alias is scanned
+    exactly once; all output table names in a plan are distinct
+  ────────────────────────────────────────
+  #: 16
+  What it tests: Brute-force call count with memoization off
+  Query: M6, M1, E4
+  Expected: 1, 5, 37 calls (from calls(n) = 1 + Σ over left subsets of
+    calls(|left|) + calls(|right|)); depends on your answer to question 3
+
+  Left out, for you to decide: E7 and J7. They have 7 tables, and Examples.sql
+  says they're slow without memoization. I'd leave them for Stage 3 unless you
+  want them here.
+
+  Please say which tests you approve or reject, and answer the five questions.
+  I'll start coding after that.
+
+❯ <ide_selection>The user selected the lines 253 to 253 from /Users/victorialiu
+  /Coding__Projects/comp530/COMP432_A7/A7/Examples/Examples.sql:
+  alias
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ 1. The top level CNF predicates are the predicates first passed into to the
+  optimizeQueryPlan call, which you can obtain using SFWQuery's
+  getAllPredicates(), which returns the ON conditions in the order in which the
+  JOINs appear from the FROM clause and then the predicates in the WHERE
+  clause.
+  2. An attribute is in A if it appears as an identifier in a SELECT or GROUP
+  by expression (this includes attributes that appear in the aggregate grup by
+  values).
+  3. Don't worry about memoization for now, just increment it by default when
+  calling the recursive optimizeQueryPlan function
+  4. You can get the attribute types from the getAtts() function in
+  MyDB_Schema.h, which returns pairings of attribute names and types
+  5. You can create storage locations using the same temp_table_X naming
+  scheme.
+
+  I approve all of the tests you've proposed, and I think we should leave E7
+  and J7 until stage 3 when we can memoize
+
+⏺ Thanks. Those answers settle all five decisions, and all 16 tests are
+  approved, with E7 and J7 deferred to Stage 3. Now I'll check the schema and
+  table APIs and the build setup before I write the code.
+
+  Searched for 1 pattern, ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+⏺ I have what I need. Writing the optimizer in SFWQuery.cc now.
+
+⏺ Write(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/SFWQuery.
+       cc)
+  ⎿  Added 128 lines, removed 4 lines
+       16  long SFWQuery :: getNumCalls () {return numCalls;}
+       17  void SFWQuery :: resetNumCalls () {numCalls = 0;}
+       18 
+       19 +// counter for naming the temp tables (temp_table_X) created b
+          +y one query's optimization;                                   
+       20 +// reset at the start of every top-level optimizeQueryPlan cal
+          +l                                                             
+       21 +static long tempTableCounter = 0;                             
+       22 +                                                              
+       23 +// makes a new output table, named (and stored at) temp_table_
+          +X, with the given schema                                      
+       24 +static MyDB_TablePtr makeTempTable (MyDB_SchemaPtr schema) {  
+       25 +  string name = "temp_table_" + to_string (tempTableCounter++)
+          +;                                                             
+       26 +  return make_shared <MyDB_Table> (name, name, schema);       
+       27 +}                                                             
+       28 +                                                              
+       29 +// an aliased table's attributes are named alias_att; this str
+          +ips the "alias_" prefix                                       
+       30 +static string baseAttName (string alias, string fullName) {   
+       31 +  return fullName.substr (alias.size () + 1);                 
+       32 +}                                                             
+       33 +                                                              
+       34 +// true if some expression in the list references alias.attNam
+          +e                                                             
+       35 +static bool anyReferencesAtt (vector <ExprTreePtr> &exprs, str
+          +ing alias, string attName) {                                  
+       36 +  for (auto &e : exprs)                                       
+       37 +    if (e->referencesAtt (alias, attName))                    
+       38 +      return true;                                            
+       39 +  return false;                                               
+       40 +}                                                             
+       41 +                                                              
+       42  // builds and optimizes a logical query plan for a SFW query, 
+           returning the logical query plan
+       43  // and its cost.  allTables is every table in the database, by
+            table NAME; the query's tables
+       44  // are in tablesToProcess as (name, alias) pairs, and its pred
+           icates in getAllPredicates ()
+       45  pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map
+            <string, MyDB_TablePtr> &allTables) {
+       46 
+       24 -  // TODO: set up the three arguments of the recursive step, a
+          -nd call it                                                    
+       25 -  return make_pair (nullptr, 0.0);                            
+       47 +  tempTableCounter = 0;                                       
+       48 +                                                              
+       49 +  // the alias-keyed set of tables T: each value is the base t
+          +able, aliased                                                 
+       50 +  map <string, MyDB_TablePtr> aliasedTables;                  
+       51 +  for (auto &t : tablesToProcess)                             
+       52 +    aliasedTables[t.second] = allTables[t.first]->alias (t.sec
+          +ond);                                                         
+       53 +                                                              
+       54 +  // the top-level A: every attribute that appears as an ident
+          +ifier in a SELECT or GROUP BY                                 
+       55 +  // expression, named alias_att, with its type               
+       56 +  MyDB_SchemaPtr totSchema = make_shared <MyDB_Schema> ();    
+       57 +  for (auto &t : tablesToProcess) {                           
+       58 +    string alias = t.second;                                  
+       59 +    for (auto &att : aliasedTables[alias]->getSchema ()->getAt
+          +ts ()) {                                                      
+       60 +      string base = baseAttName (alias, att.first);           
+       61 +      if (anyReferencesAtt (valuesToSelect, alias, base) ||   
+       62 +        anyReferencesAtt (groupingClauses, alias, base))      
+       63 +        totSchema->appendAtt (att);                           
+       64 +    }                                                         
+       65 +  }                                                           
+       66 +                                                              
+       67 +  // the top-level CNF: the ON conditions, then the WHERE clau
+          +se                                                            
+       68 +  vector <ExprTreePtr> allPreds = getAllPredicates ();        
+       69 +                                                              
+       70 +  return optimizeQueryPlan (aliasedTables, totSchema, allPreds
+          +);                                                            
+       71  }
+       72 
+       73  // the recursive step
+       74  pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map
+            <string, MyDB_TablePtr> &allTables,
+       75    MyDB_SchemaPtr totSchema, vector <ExprTreePtr> &allDisjuncti
+           ons) {
+       76 
+       32 -  // TODO                                                     
+       33 -  return make_pair (nullptr, 0.0);                            
+       77 +  numCalls++;                                                 
+       78 +                                                              
+       79 +  LogicalOpPtr bestExp = nullptr;                             
+       80 +  double bestCost = 9e99;                                     
+       81 +                                                              
+       82 +  // base case: one table; scan it, apply the CNF, project ont
+          +o totSchema                                                   
+       83 +  if (allTables.size () == 1) {                               
+       84 +    MyDB_TablePtr inputSpec = allTables.begin ()->second;     
+       85 +    MyDB_StatsPtr outputStats = make_shared <MyDB_Stats> (inpu
+          +tSpec)->costSelection (allDisjunctions);                      
+       86 +    bestExp = make_shared <LogicalTableScan> (inputSpec, makeT
+          +empTable (totSchema), outputStats,                            
+       87 +      allDisjunctions);                                       
+       88 +    bestCost = outputStats->getTupleCount ();                 
+       89 +    return make_pair (bestExp, bestCost);                     
+       90 +  }                                                           
+       91 +                                                              
+       92 +  // more than one table: try every split of T into a non-empt
+          +y left and a non-empty right                                  
+       93 +  vector <string> aliases;                                    
+       94 +  for (auto &t : allTables)                                   
+       95 +    aliases.push_back (t.first);                              
+       96 +  size_t n = aliases.size ();                                 
+       97 +                                                              
+       98 +  for (unsigned long mask = 1; mask < (1UL << n) - 1; mask++) 
+          +{                                                             
+       99 +                                                              
+      100 +    map <string, MyDB_TablePtr> leftTables, rightTables;      
+      101 +    for (size_t i = 0; i < n; i++) {                          
+      102 +      if (mask & (1UL << i))                                  
+      103 +        leftTables[aliases[i]] = allTables[aliases[i]];       
+      104 +      else                                                    
+      105 +        rightTables[aliases[i]] = allTables[aliases[i]];      
+      106 +    }                                                         
+      107 +                                                              
+      108 +    // split the CNF, preserving the relative order of its dis
+          +junctions                                                     
+      109 +    vector <ExprTreePtr> leftCNF, rightCNF, topCNF;           
+      110 +    for (auto &d : allDisjunctions) {                         
+      111 +      bool refsLeft = false, refsRight = false;               
+      112 +      for (auto &t : leftTables)                              
+      113 +        if (d->referencesTable (t.first))                     
+      114 +          refsLeft = true;                                    
+      115 +      for (auto &t : rightTables)                             
+      116 +        if (d->referencesTable (t.first))                     
+      117 +          refsRight = true;                                   
+      118 +      if (refsLeft && !refsRight)                             
+      119 +        leftCNF.push_back (d);                                
+      120 +      else if (refsRight && !refsLeft)                        
+      121 +        rightCNF.push_back (d);                               
+      122 +      else                                                    
+      123 +        topCNF.push_back (d);                                 
+      124 +    }                                                         
+      125 +                                                              
+      126 +    // the attributes each side must produce: those in A, or u
+          +sed by topCNF                                                 
+      127 +    set <string> inA;                                         
+      128 +    for (auto &att : totSchema->getAtts ())                   
+      129 +      inA.insert (att.first);                                 
+      130 +    auto sideAtts = [&] (map <string, MyDB_TablePtr> &side) { 
+      131 +      MyDB_SchemaPtr res = make_shared <MyDB_Schema> ();      
+      132 +      for (auto &t : side) {                                  
+      133 +        for (auto &att : t.second->getSchema ()->getAtts ()) {
+      134 +          if (inA.count (att.first) > 0 ||                    
+      135 +            anyReferencesAtt (topCNF, t.first, baseAttName (t.
+          +first, att.first)))                                           
+      136 +            res->appendAtt (att);                             
+      137 +        }                                                     
+      138 +      }                                                       
+      139 +      return res;                                             
+      140 +    };                                                        
+      141 +    MyDB_SchemaPtr leftAtts = sideAtts (leftTables);          
+      142 +    MyDB_SchemaPtr rightAtts = sideAtts (rightTables);        
+      143 +                                                              
+      144 +    pair <LogicalOpPtr, double> left = optimizeQueryPlan (left
+          +Tables, leftAtts, leftCNF);                                   
+      145 +    pair <LogicalOpPtr, double> right = optimizeQueryPlan (rig
+          +htTables, rightAtts, rightCNF);                               
+      146 +                                                              
+      147 +    MyDB_StatsPtr myStats = left.first->getStats ()->costJoin 
+          +(topCNF, right.first->getStats ());                           
+      148 +    double myCost = myStats->getTupleCount () + left.second + 
+          +right.second;                                                 
+      149 +                                                              
+      150 +    if (myCost < bestCost) {                                  
+      151 +      bestExp = make_shared <LogicalJoin> (left.first, right.f
+          +irst, makeTempTable (totSchema),                              
+      152 +        topCNF, myStats);                                     
+      153 +      bestCost = myCost;                                      
+      154 +    }                                                         
+      155 +  }                                                           
+      156 +                                                              
+      157 +  return make_pair (bestExp, bestCost);                       
+      158  }
+      159 
+      160  #endif
+
+⏺ Now the test helpers, then the tests.
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/OptTest/headers/TestHelpe
+        rs.h)
+  ⎿  Added 73 lines
+       99    }
+      100  };
+      101 
+      102 +// every table scan in a plan, left to right                  
+      103 +inline void collectScans (LogicalOpPtr op, vector <LogicalTabl
+          +eScan *> &res) {                                              
+      104 +  if (op == nullptr)                                          
+      105 +    return;                                                   
+      106 +  if (op->isTableScan ())                                     
+      107 +    res.push_back (op->toTableScan ());                       
+      108 +  else if (op->isJoin ()) {                                   
+      109 +    collectScans (op->toJoin ()->getLeftInput (), res);       
+      110 +    collectScans (op->toJoin ()->getRightInput (), res);      
+      111 +  }                                                           
+      112 +}                                                             
+      113 +                                                              
+      114 +// every join in a plan, top-down                             
+      115 +inline void collectJoins (LogicalOpPtr op, vector <LogicalJoin
+          + *> &res) {                                                   
+      116 +  if (op == nullptr || !op->isJoin ())                        
+      117 +    return;                                                   
+      118 +  res.push_back (op->toJoin ());                              
+      119 +  collectJoins (op->toJoin ()->getLeftInput (), res);         
+      120 +  collectJoins (op->toJoin ()->getRightInput (), res);        
+      121 +}                                                             
+      122 +                                                              
+      123 +// the sum of the tuple counts of every op in a plan          
+      124 +inline double sumTupleCounts (LogicalOpPtr op) {              
+      125 +  if (op == nullptr)                                          
+      126 +    return 0;                                                 
+      127 +  double res = op->getStats ()->getTupleCount ();             
+      128 +  if (op->isJoin ())                                          
+      129 +    res += sumTupleCounts (op->toJoin ()->getLeftInput ()) +  
+      130 +      sumTupleCounts (op->toJoin ()->getRightInput ());       
+      131 +  return res;                                                 
+      132 +}                                                             
+      133 +                                                              
+      134 +// the names of every output table in a plan                  
+      135 +inline void collectOutputNames (LogicalOpPtr op, vector <strin
+          +g> &res) {                                                    
+      136 +  if (op == nullptr)                                          
+      137 +    return;                                                   
+      138 +  res.push_back (op->getOutputTable ()->getName ());          
+      139 +  if (op->isJoin ()) {                                        
+      140 +    collectOutputNames (op->toJoin ()->getLeftInput (), res); 
+      141 +    collectOutputNames (op->toJoin ()->getRightInput (), res);
+      142 +  }                                                           
+      143 +}                                                             
+      144 +                                                              
+      145 +// the attribute names in a table's schema, as a set          
+      146 +inline set <string> attNames (MyDB_TablePtr table) {          
+      147 +  set <string> res;                                           
+      148 +  for (auto &a : table->getSchema ()->getAtts ())             
+      149 +    res.insert (a.first);                                     
+      150 +  return res;                                                 
+      151 +}                                                             
+      152 +                                                              
+      153 +// the output schema of an op, as a set of attribute names    
+      154 +inline set <string> outputAtts (LogicalOp *op) {              
+      155 +  return attNames (op->getOutputTable ());                    
+      156 +}                                                             
+      157 +                                                              
+      158 +// the alias a scan reads: MyDB_Table :: alias () keeps the ba
+          +se table's name, and prefixes                                 
+      159 +// each attribute with "alias_", so the alias is read off the 
+          +first attribute of the input                                  
+      160 +inline string scanAlias (LogicalTableScan *scan) {            
+      161 +  string first = scan->getInputTable ()->getSchema ()->getAtts
+          + ()[0].first;                                                 
+      162 +  return first.substr (0, first.find ('_'));                  
+      163 +}                                                             
+      164 +                                                              
+      165 +// the scan in a plan that reads the given alias (nullptr if n
+          +one)                                                          
+      166 +inline LogicalTableScan *scanFor (LogicalOpPtr plan, string al
+          +ias) {                                                        
+      167 +  vector <LogicalTableScan *> scans;                          
+      168 +  collectScans (plan, scans);                                 
+      169 +  for (auto s : scans)                                        
+      170 +    if (scanAlias (s) == alias)                               
+      171 +      return s;                                               
+      172 +  return nullptr;                                             
+      173 +}                                                             
+      174 +                                                              
+      175  // relative comparison of two costs
+      176  inline bool closeEnough (double a, double b, double rel = 1e-6
+           ) {
+      177    double m = max (1.0, max (fabs (a), fabs (b)));
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/OptTest/headers/TestHelpe
+        rs.h)
+  ⎿  Added 2 lines
+      10  #include <cmath>
+      11  #include <map>
+      12  #include <memory>
+      13 +#include <set>                                                 
+      14  #include <string>
+      15 +#include <vector>                                              
+      16 
+      17  // Helpers shared by the A7 unit tests.
+      18  //
+
+⏺ Write(~/Coding__Projects/comp530/COMP432_A7/A7/Main/OptTest/source/StudentQUni
+       tStage1.cc)
+  ⎿  Added 353 lines
+      22  **   studentUnitTestStage1 N only   run N and stop **
+      23  ****************************************************/
+      24 
+      25 +// Hand arithmetic below uses the statistics in Build/bin/myCat
+         +:                                                              
+      26 +//   nation:   25 tuples; V(n_nationkey) = 25, V(n_name) = 25, 
+         +V(n_regionkey) = 5, V(n_comment) = 25                          
+      27 +//   region:    5 tuples; V = 5 for every attribute            
+      28 +//   supplier: 10000 tuples; V(s_nationkey) = 25               
+      29 +                                                               
+      30  #include "QUnit.h"
+      31  #include "Queries.h"
+      32  #include "TestHelpers.h"
+     ...
+       73    FALLTHROUGH_INTENDED;
+       74    if (runOne) break;
+       75 
+       76 +  case 2:                                                     
+       77 +  {                                                           
+       78 +    // one table, no WHERE clause: the CNF is empty.  The scan
+          + returns all 5 tuples of                                      
+       79 +    // region, applies no predicate, and outputs only r_r_name
+          + (the SELECT attribute)                                       
+       80 +    cout << "TEST 2...M6, empty CNF..." << flush;             
+       81 +    Optimized o (allTables, query ("M6").sql);                
+       82 +    QUNIT_IS_TRUE (o.ok ());                                  
+       83 +    if (o.ok ()) {                                            
+       84 +      cout << "cost " << o.cost << ", expected 5" << endl;    
+       85 +      QUNIT_IS_TRUE (closeEnough (o.cost, 5, 1e-6));          
+       86 +      QUNIT_IS_TRUE (o.plan->isTableScan ());                 
+       87 +      if (o.plan->isTableScan ()) {                           
+       88 +        QUNIT_IS_EQUAL (o.plan->toTableScan ()->getPredicates 
+          +().size (), (size_t) 0);                                      
+       89 +        QUNIT_IS_TRUE (outputAtts (o.plan.get ()) == set <stri
+          +ng> ({"r_r_name"}));                                          
+       90 +      }                                                       
+       91 +    }                                                         
+       92 +  }                                                           
+       93 +  FALLTHROUGH_INTENDED;                                       
+       94 +  if (runOne) break;                                          
+       95 +                                                              
+       96 +  case 3:                                                     
+       97 +  {                                                           
+       98 +    // one table, three selections: all three are applied by t
+          +he one scan                                                   
+       99 +    cout << "TEST 3...E1, several selections..." << flush;    
+      100 +    Optimized o (allTables, query ("E1").sql);                
+      101 +    QUNIT_IS_TRUE (o.ok ());                                  
+      102 +    if (o.ok ()) {                                            
+      103 +      cout << "cost " << o.cost << ", expected " << query ("E1
+          +").cost << endl;                                              
+      104 +      QUNIT_IS_TRUE (closeEnough (o.cost, query ("E1").cost, 1
+          +e-6));                                                        
+      105 +      QUNIT_IS_TRUE (o.plan->isTableScan ());                 
+      106 +      if (o.plan->isTableScan ())                             
+      107 +        QUNIT_IS_EQUAL (o.plan->toTableScan ()->getPredicates 
+          +().size (), (size_t) 3);                                      
+      108 +    }                                                         
+      109 +  }                                                           
+      110 +  FALLTHROUGH_INTENDED;                                       
+      111 +  if (runOne) break;                                          
+      112 +                                                              
+      113 +  case 4:                                                     
+      114 +  {                                                           
+      115 +    // two tables, no predicate at all: a cross product.  25 +
+          + 5 + 25 * 5 = 155                                             
+      116 +    cout << "TEST 4...M1, cross product..." << flush;         
+      117 +    Optimized o (allTables, query ("M1").sql);                
+      118 +    QUNIT_IS_TRUE (o.ok ());                                  
+      119 +    if (o.ok ()) {                                            
+      120 +      cout << "cost " << o.cost << ", expected 155" << endl;  
+      121 +      QUNIT_IS_TRUE (closeEnough (o.cost, 155, 1e-6));        
+      122 +      QUNIT_IS_TRUE (o.plan->isJoin ());                      
+      123 +      if (o.plan->isJoin ()) {                                
+      124 +        LogicalJoin *j = o.plan->toJoin ();                   
+      125 +        QUNIT_IS_EQUAL (j->getPredicates ().size (), (size_t) 
+          +0);                                                           
+      126 +        QUNIT_IS_TRUE (j->getLeftInput ()->isTableScan ());   
+      127 +        QUNIT_IS_TRUE (j->getRightInput ()->isTableScan ());  
+      128 +      }                                                       
+      129 +    }                                                         
+      130 +  }                                                           
+      131 +  FALLTHROUGH_INTENDED;                                       
+      132 +  if (runOne) break;                                          
+      133 +                                                              
+      134 +  case 5:                                                     
+      135 +  {                                                           
+      136 +    // a one-table selection under a cross product is pushed i
+          +nto that table's scan:                                        
+      137 +    // region scan 5 / V(r_name) = 1; nation scan 25; join 25 
+          +* 1 = 25.  Total 51                                           
+      138 +    cout << "TEST 5...M2, selection pushed down..." << flush; 
+      139 +    Optimized o (allTables, query ("M2").sql);                
+      140 +    QUNIT_IS_TRUE (o.ok ());                                  
+      141 +    if (o.ok ()) {                                            
+      142 +      cout << "cost " << o.cost << ", expected 51" << endl;   
+      143 +      QUNIT_IS_TRUE (closeEnough (o.cost, 51, 1e-6));         
+      144 +      QUNIT_IS_TRUE (o.plan->isJoin ());                      
+      145 +      if (o.plan->isJoin ())                                  
+      146 +        QUNIT_IS_EQUAL (o.plan->toJoin ()->getPredicates ().si
+          +ze (), (size_t) 0);                                           
+      147 +      LogicalTableScan *r = scanFor (o.plan, "r");            
+      148 +      LogicalTableScan *n = scanFor (o.plan, "n");            
+      149 +      QUNIT_IS_TRUE (r != nullptr && n != nullptr);           
+      150 +      if (r != nullptr && n != nullptr) {                     
+      151 +        QUNIT_IS_EQUAL (r->getPredicates ().size (), (size_t) 
+          +1);                                                           
+      152 +        QUNIT_IS_EQUAL (n->getPredicates ().size (), (size_t) 
+          +0);                                                           
+      153 +      }                                                       
+      154 +    }                                                         
+      155 +  }                                                           
+      156 +  FALLTHROUGH_INTENDED;                                       
+      157 +  if (runOne) break;                                          
+      158 +                                                              
+      159 +  case 6:                                                     
+      160 +  {                                                           
+      161 +    // a disjunction that mentions no table goes to topCNF, so
+          + it is applied at the join:                                   
+      162 +    // scans 25 + 5; the join is a cross product (no equality)
+          +, 125, then the < divides by                                  
+      163 +    // 3: 125 / 3.  Total 30 + 125 / 3.  (Pushed into the nati
+          +on scan, it would cost 55)                                    
+      164 +    cout << "TEST 6...predicate with no table goes to the top.
+          +.." << flush;                                                 
+      165 +    Optimized o (allTables, "select n.n_name, r.r_name from na
+          +tion as n, region as r where (1 < 2)");                       
+      166 +    QUNIT_IS_TRUE (o.ok ());                                  
+      167 +    if (!o.ok ())                                             
+      168 +      cout << "could not optimize: " << o.error << endl;      
+      169 +    if (o.ok ()) {                                            
+      170 +      double expected = 30 + 125.0 / 3;                       
+      171 +      cout << "cost " << o.cost << ", expected " << expected <
+          +< endl;                                                       
+      172 +      QUNIT_IS_TRUE (closeEnough (o.cost, expected, 1e-6));   
+      173 +      QUNIT_IS_TRUE (o.plan->isJoin ());                      
+      174 +      if (o.plan->isJoin ())                                  
+      175 +        QUNIT_IS_EQUAL (o.plan->toJoin ()->getPredicates ().si
+          +ze (), (size_t) 1);                                           
+      176 +      vector <LogicalTableScan *> scans;                      
+      177 +      collectScans (o.plan, scans);                           
+      178 +      for (auto s : scans)                                    
+      179 +        QUNIT_IS_EQUAL (s->getPredicates ().size (), (size_t) 
+          +0);                                                           
+      180 +    }                                                         
+      181 +  }                                                           
+      182 +  FALLTHROUGH_INTENDED;                                       
+      183 +  if (runOne) break;                                          
+      184 +                                                              
+      185 +  case 7:                                                     
+      186 +  {                                                           
+      187 +    // a disjunction over two tables cannot be pushed down: sc
+          +ans 25 + 5; join on                                           
+      188 +    // regionkey (25 / 5) * (5 / 5) * 5 = 25; then the OR (cos
+          +ted by its last                                               
+      189 +    // comparison, r_name = "AMERICA") divides by V(r_name) = 
+          +5: 5.  Total 35                                               
+      190 +    cout << "TEST 7...M3, two-table disjunction stays at the j
+          +oin..." << flush;                                             
+      191 +    Optimized o (allTables, query ("M3").sql);                
+      192 +    QUNIT_IS_TRUE (o.ok ());                                  
+      193 +    if (o.ok ()) {                                            
+      194 +      cout << "cost " << o.cost << ", expected 35" << endl;   
+      195 +      QUNIT_IS_TRUE (closeEnough (o.cost, 35, 1e-6));         
+      196 +      QUNIT_IS_TRUE (o.plan->isJoin ());                      
+      197 +      if (o.plan->isJoin ())                                  
+      198 +        QUNIT_IS_EQUAL (o.plan->toJoin ()->getPredicates ().si
+          +ze (), (size_t) 2);                                           
+      199 +      vector <LogicalTableScan *> scans;                      
+      200 +      collectScans (o.plan, scans);                           
+      201 +      for (auto s : scans)                                    
+      202 +        QUNIT_IS_EQUAL (s->getPredicates ().size (), (size_t) 
+          +0);                                                           
+      203 +    }                                                         
+      204 +  }                                                           
+      205 +  FALLTHROUGH_INTENDED;                                       
+      206 +  if (runOne) break;                                          
+      207 +                                                              
+      208 +  case 8:                                                     
+      209 +  {                                                           
+      210 +    // the order of the CNF is preserved, since costJoin joins
+          + on the first equality and                                    
+      211 +    // costs the rest as selections.                          
+      212 +    //  (a) regionkey first: join (25 / 5) * (5 / 5) * 5 = 25;
+          + then r_name = n_name is a                                    
+      213 +    //      selection on r_r_name, V = 5: 25 / 5 = 5.  Total 2
+          +5 + 5 + 5 = 35                                                
+      214 +    //  (b) name first: join (5 / 5) * (25 / 25) * 5 = 5; then
+          + n_regionkey = r_regionkey                                    
+      215 +    //      is a selection on n_n_regionkey, V = 5: 5 / 5 = 1.
+          +  Total 25 + 5 + 1 = 31                                       
+      216 +    cout << "TEST 8...CNF order is preserved..." << flush;    
+      217 +    Optimized a (allTables, "select n.n_name from nation as n,
+          + region as r where "                                          
+      218 +      "(n.n_regionkey = r.r_regionkey) and (r.r_name = n.n_nam
+          +e)");                                                         
+      219 +    Optimized b (allTables, "select n.n_name from nation as n,
+          + region as r where "                                          
+      220 +      "(r.r_name = n.n_name) and (n.n_regionkey = r.r_regionke
+          +y)");                                                         
+      221 +    QUNIT_IS_TRUE (a.ok ());                                  
+      222 +    QUNIT_IS_TRUE (b.ok ());                                  
+      223 +    if (a.ok () && b.ok ()) {                                 
+      224 +      cout << "costs " << a.cost << " and " << b.cost << ", ex
+          +pected 35 and 31" << endl;                                    
+      225 +      QUNIT_IS_TRUE (closeEnough (a.cost, 35, 1e-6));         
+      226 +      QUNIT_IS_TRUE (closeEnough (b.cost, 31, 1e-6));         
+      227 +    }                                                         
+      228 +  }                                                           
+      229 +  FALLTHROUGH_INTENDED;                                       
+      230 +  if (runOne) break;                                          
+      231 +                                                              
+      232 +  case 9:                                                     
+      233 +  {                                                           
+      234 +    // a table used only in the WHERE clause: n_name is applie
+          +d in nation's scan and is                                     
+      235 +    // needed nowhere above it, so that scan outputs only n_n_
+          +nationkey.  Nation scan                                       
+      236 +    // 25 / 25 = 1; supplier scan 10000; join (10000 / 25) * (
+          +1 / 1) * 1 = 400.  Total 10401                                
+      237 +    cout << "TEST 9...M4, WHERE-only attributes..." << flush; 
+      238 +    Optimized o (allTables, query ("M4").sql);                
+      239 +    QUNIT_IS_TRUE (o.ok ());                                  
+      240 +    if (o.ok ()) {                                            
+      241 +      cout << "cost " << o.cost << ", expected 10401" << endl;
+      242 +      QUNIT_IS_TRUE (closeEnough (o.cost, 10401, 1e-6));      
+      243 +      LogicalTableScan *n = scanFor (o.plan, "n");            
+      244 +      LogicalTableScan *s = scanFor (o.plan, "s");            
+      245 +      QUNIT_IS_TRUE (n != nullptr && s != nullptr);           
+      246 +      if (n != nullptr && s != nullptr) {                     
+      247 +        QUNIT_IS_TRUE (outputAtts (n) == set <string> ({"n_n_n
+          +ationkey"}));                                                 
+      248 +        QUNIT_IS_TRUE (outputAtts (s) == set <string> ({"s_s_n
+          +ame", "s_s_nationkey"}));                                     
+      249 +      }                                                       
+      250 +      QUNIT_IS_TRUE (outputAtts (o.plan.get ()) == set <string
+          +> ({"s_s_name"}));                                            
+      251 +    }                                                         
+      252 +  }                                                           
+      253 +  FALLTHROUGH_INTENDED;                                       
+      254 +  if (runOne) break;                                          
+      255 +                                                              
+      256 +  case 10:                                                    
+      257 +  {                                                           
+      258 +    // a selected attribute that is in no disjunction: n_comme
+          +nt passes through the                                         
+      259 +    // nation scan to the top; region outputs only the join at
+          +tribute.  Scans 25 + 5;                                       
+      260 +    // join (25 / 5) * (5 / 5) * 5 = 25.  Total 55            
+      261 +    cout << "TEST 10...SELECT attribute in no disjunction..." 
+          +<< flush;                                                     
+      262 +    Optimized o (allTables, "select n.n_comment from nation as
+          + n, region as r where "                                       
+      263 +      "(n.n_regionkey = r.r_regionkey)");                     
+      264 +    QUNIT_IS_TRUE (o.ok ());                                  
+      265 +    if (o.ok ()) {                                            
+      266 +      cout << "cost " << o.cost << ", expected 55" << endl;   
+      267 +      QUNIT_IS_TRUE (closeEnough (o.cost, 55, 1e-6));         
+      268 +      LogicalTableScan *n = scanFor (o.plan, "n");            
+      269 +      LogicalTableScan *r = scanFor (o.plan, "r");            
+      270 +      QUNIT_IS_TRUE (n != nullptr && r != nullptr);           
+      271 +      if (n != nullptr && r != nullptr) {                     
+      272 +        QUNIT_IS_TRUE (outputAtts (r) == set <string> ({"r_r_r
+          +egionkey"}));                                                 
+      273 +        QUNIT_IS_TRUE (outputAtts (n) == set <string> ({"n_n_c
+          +omment", "n_n_regionkey"}));                                  
+      274 +      }                                                       
+      275 +      QUNIT_IS_TRUE (outputAtts (o.plan.get ()) == set <string
+          +> ({"n_n_comment"}));                                         
+      276 +    }                                                         
+      277 +  }                                                           
+      278 +  FALLTHROUGH_INTENDED;                                       
+      279 +  if (runOne) break;                                          
+      280 +                                                              
+      281 +  case 11:                                                    
+      282 +  {                                                           
+      283 +    // a self join: customer under two aliases, scanned once e
+          +ach                                                           
+      284 +    cout << "TEST 11...M5, self join..." << flush;            
+      285 +    Optimized o (allTables, query ("M5").sql);                
+      286 +    QUNIT_IS_TRUE (o.ok ());                                  
+      287 +    if (o.ok ()) {                                            
+      288 +      cout << "cost " << o.cost << ", expected " << query ("M5
+          +").cost << endl;                                              
+      289 +      QUNIT_IS_TRUE (closeEnough (o.cost, query ("M5").cost, 1
+          +e-6));                                                        
+      290 +      vector <LogicalTableScan *> scans;                      
+      291 +      collectScans (o.plan, scans);                           
+      292 +      QUNIT_IS_EQUAL (scans.size (), (size_t) 2);             
+      293 +      QUNIT_IS_TRUE (scanFor (o.plan, "c1") != nullptr);      
+      294 +      QUNIT_IS_TRUE (scanFor (o.plan, "c2") != nullptr);      
+      295 +    }                                                         
+      296 +  }                                                           
+      297 +  FALLTHROUGH_INTENDED;                                       
+      298 +  if (runOne) break;                                          
+      299 +                                                              
+      300 +  case 12:                                                    
+      301 +  {                                                           
+      302 +    // multi-table example costs, from Examples.sql           
+      303 +    cout << "TEST 12...multi-table examples..." << endl;      
+      304 +    for (string name : {"E3", "E4", "E5", "E6", "M7", "M8"}) {
+      305 +      cout << "    " << name << "..." << flush;               
+      306 +      Optimized o (allTables, query (name).sql);              
+      307 +      QUNIT_IS_TRUE (o.ok ());                                
+      308 +      if (o.ok ()) {                                          
+      309 +        cout << "cost " << o.cost << ", expected " << query (n
+          +ame).cost << endl;                                            
+      310 +        QUNIT_IS_TRUE (closeEnough (o.cost, query (name).cost,
+          + 1e-6));                                                      
+      311 +      } else {                                                
+      312 +        cout << "could not optimize: " << o.error << endl;    
+      313 +      }                                                       
+      314 +    }                                                         
+      315 +  }                                                           
+      316 +  FALLTHROUGH_INTENDED;                                       
+      317 +  if (runOne) break;                                          
+      318 +                                                              
+      319 +  case 13:                                                    
+      320 +  {                                                           
+      321 +    // JOIN ... ON gives the same cost as the comma form of th
+          +e same query                                                  
+      322 +    cout << "TEST 13...JOIN ... ON matches the comma form..." 
+          +<< endl;                                                      
+      323 +    vector <pair <string, string>> pairs = {{"J3", "E3"}, {"J4
+          +", "E4"}, {"J5", "E5"},                                       
+      324 +      {"J6", "E6"}, {"M9", "M8"}};                            
+      325 +    for (auto &p : pairs) {                                   
+      326 +      cout << "    " << p.first << " vs " << p.second << "..."
+          + << flush;                                                    
+      327 +      Optimized j (allTables, query (p.first).sql);           
+      328 +      Optimized e (allTables, query (p.second).sql);          
+      329 +      QUNIT_IS_TRUE (j.ok () && e.ok ());                     
+      330 +      if (j.ok () && e.ok ()) {                               
+      331 +        cout << "costs " << j.cost << " and " << e.cost << end
+          +l;                                                            
+      332 +        QUNIT_IS_TRUE (closeEnough (j.cost, e.cost, 1e-6));   
+      333 +        QUNIT_IS_TRUE (closeEnough (j.cost, query (p.first).co
+          +st, 1e-6));                                                   
+      334 +      }                                                       
+      335 +    }                                                         
+      336 +  }                                                           
+      337 +  FALLTHROUGH_INTENDED;                                       
+      338 +  if (runOne) break;                                          
+      339 +                                                              
+      340 +  case 14:                                                    
+      341 +  {                                                           
+      342 +    // the best plan for M8 is bushy: (part JOIN partsupp) JOI
+          +N (supplier JOIN nation)                                      
+      343 +    cout << "TEST 14...M8 is bushy..." << flush;              
+      344 +    Optimized o (allTables, query ("M8").sql);                
+      345 +    QUNIT_IS_TRUE (o.ok ());                                  
+      346 +    if (o.ok ()) {                                            
+      347 +      bool bushy = o.plan->isJoin () && o.plan->toJoin ()->get
+          +LeftInput ()->isJoin () &&                                    
+      348 +        o.plan->toJoin ()->getRightInput ()->isJoin ();       
+      349 +      cout << (bushy ? "bushy" : "NOT bushy") << endl;        
+      350 +      QUNIT_IS_TRUE (bushy);                                  
+      351 +    }                                                         
+      352 +  }                                                           
+      353 +  FALLTHROUGH_INTENDED;                                       
+      354 +  if (runOne) break;                                          
+      355 +                                                              
+      356 +  case 15:                                                    
+      357 +  {                                                           
+      358 +    // bookkeeping, over every query above: the cost is the su
+          +m of the tuple counts of                                      
+      359 +    // every op; every alias in the FROM clause is scanned exa
+          +ctly once; and every output                                   
+      360 +    // table in a plan has its own name                       
+      361 +    cout << "TEST 15...cost bookkeeping..." << endl;          
+      362 +    vector <string> sqls;                                     
+      363 +    for (string name : {"E1", "E2", "E3", "E4", "E5", "E6", "J
+          +3", "J4", "J5", "J6",                                         
+      364 +      "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9"})  
+      365 +      sqls.push_back (query (name).sql);                      
+      366 +    sqls.push_back ("select n.n_name, r.r_name from nation as 
+          +n, region as r where (1 < 2)");                               
+      367 +    sqls.push_back ("select n.n_name from nation as n, region 
+          +as r where "                                                  
+      368 +      "(n.n_regionkey = r.r_regionkey) and (r.r_name = n.n_nam
+          +e)");                                                         
+      369 +    sqls.push_back ("select n.n_name from nation as n, region 
+          +as r where "                                                  
+      370 +      "(r.r_name = n.n_name) and (n.n_regionkey = r.r_regionke
+          +y)");                                                         
+      371 +    sqls.push_back ("select n.n_comment from nation as n, regi
+          +on as r where "                                               
+      372 +      "(n.n_regionkey = r.r_regionkey)");                     
+      373 +    int i = 0;                                                
+      374 +    for (auto &sql : sqls) {                                  
+      375 +      cout << "    query " << i++ << "..." << flush;          
+      376 +      Optimized o (allTables, sql);                           
+      377 +      QUNIT_IS_TRUE (o.ok ());                                
+      378 +      if (!o.ok ()) {                                         
+      379 +        cout << "could not optimize: " << o.error << endl;    
+      380 +        continue;                                             
+      381 +      }                                                       
+      382 +      bool sumOK = closeEnough (sumTupleCounts (o.plan), o.cos
+          +t, 1e-6);                                                     
+      383 +      QUNIT_IS_TRUE (sumOK);                                  
+      384 +                                                              
+      385 +      multiset <string> scanned, expected;                    
+      386 +      vector <LogicalTableScan *> scans;                      
+      387 +      collectScans (o.plan, scans);                           
+      388 +      for (auto s : scans)                                    
+      389 +        scanned.insert (scanAlias (s));                       
+      390 +      for (auto &t : o.stmt->getQuery ().getTables ())        
+      391 +        expected.insert (t.second);                           
+      392 +      bool scansOK = (scanned == expected);                   
+      393 +      QUNIT_IS_TRUE (scansOK);                                
+      394 +                                                              
+      395 +      vector <string> names;                                  
+      396 +      collectOutputNames (o.plan, names);                     
+      397 +      bool namesOK = (set <string> (names.begin (), names.end 
+          +()).size () == names.size ());                                
+      398 +      QUNIT_IS_TRUE (namesOK);                                
+      399 +                                                              
+      400 +      cout << (sumOK ? "sum ok, " : "sum WRONG, ") << (scansOK
+          + ? "scans ok, " : "scans WRONG, ")                            
+      401 +        << (namesOK ? "names ok" : "names WRONG") << endl;    
+      402 +    }                                                         
+      403 +  }                                                           
+      404 +  FALLTHROUGH_INTENDED;                                       
+      405 +  if (runOne) break;                                          
+      406 +                                                              
+      407 +  case 16:                                                    
+      408 +  {                                                           
+      409 +    // brute force, memoization off: calls (1) = 1, and calls 
+          +(n) = 1 + the sum, over every                                 
+      410 +    // non-empty proper subset as the left, of calls (|left|) 
+          ++ calls (|right|).                                            
+      411 +    // calls (2) = 1 + 2 * (1 + 1) = 5;  calls (3) = 1 + 6 * (
+          +1 + 5) = 37                                                   
+      412 +    cout << "TEST 16...call counts..." << endl;               
+      413 +    vector <pair <string, long>> cases = {{"M6", 1}, {"M1", 5}
+          +, {"E4", 37}};                                                
+      414 +    for (auto &c : cases) {                                   
+      415 +      Optimized o (allTables, query (c.first).sql, false);    
+      416 +      QUNIT_IS_TRUE (o.ok ());                                
+      417 +      cout << "    " << c.first << ": " << o.calls << " calls,
+          + expected " << c.second << endl;                              
+      418 +      QUNIT_IS_EQUAL (o.calls, c.second);                     
+      419 +    }                                                         
+      420 +  }                                                           
+      421 +  FALLTHROUGH_INTENDED;                                       
+      422 +  if (runOne) break;                                          
+      423 +                                                              
+      424    default:
+      425      break;
+      426    }
+
+⏺ Code and tests are written. Now I'll try to build.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ SCons isn't installed, so I'll build by hand into the scratchpad instead of
+  installing anything.
+
+  Listed 1 directory, ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+⏺ The flags got mangled because zsh doesn't split variables into words. I'll
+  redo it as a bash script.
+
+  Ran 2 shell commands · 2 failed (ctrl+o to expand)
+
+⏺ ParserHelperFunctions.cc expects the generated Parser.h next to it, so I'll
+  compile the SQL sources from the scratch directory.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ It builds with no warnings in my files. Running the tests from Build/bin,
+  where myCat lives:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I've written the Stage 1 optimizer and all 16 tests you approved, and every
+  check passes (186 of 186). Only the three files Stage 1 allows were changed:
+
+  - SFWQuery.cc (Main/Execution/source/SFWQuery.cc) now has the optimizer.
+  - TestHelpers.h (Main/OptTest/headers/TestHelpers.h) has new helpers for
+    walking a plan: collect the scans, joins and output table names, sum the
+    tuple counts, and get a schema's attribute names.
+  - StudentQUnitStage1.cc (Main/OptTest/source/StudentQUnitStage1.cc) has the 16
+    tests.
+
+  How the optimizer follows your answers:
+  - Top level:
+    - Each FROM table is copied under its alias with MyDB_Table::alias(), and
+      the copies are stored by alias.
+    - A is every attribute that referencesAtt finds in a SELECT or GROUP BY
+      expression, with its type taken from getAtts().
+    - The CNF is getAllPredicates().
+    - The temp-table counter goes back to 0 for each query.
+  - Recursive step:
+    - It increments numCalls on every call.
+    - With one table, it builds a LogicalTableScan.
+    - Otherwise it tries every split of the tables into a non-empty left and a
+      non-empty right.
+    - A disjunction goes to leftCNF if it refers only to left tables and to
+      rightCNF if only to right tables. Everything else, including disjunctions
+      that mention no table, goes to topCNF.
+    - The three lists keep the original order of the disjunctions.
+    - A split replaces the current best only if its cost is strictly lower, as
+      in the pseudocode.
+    - Temp tables are named, and stored at, temp_table_X.
+
+  One change to an approved test: MyDB_Table::alias() keeps the base table's
+  name, so a scan of customer reports its input name as "customer", not "c1". So
+  test 11 and the per-alias checks in test 15 can't compare input names. They
+  read the alias off the input table's attribute prefix instead (c1_c_custkey →
+  c1), using the scanAlias helper.
+
+  How I built it: SCons isn't installed on this machine, so I didn't use the
+  provided SConstruct. I ran bison and flex on the parser files and compiled
+  with clang++ using the same -std=c++14 -Wall flags, all in the scratchpad. My
+  files gave no warnings. To run the tests:
+
+  cd Build/bin &&
+  /private/tmp/claude-501/-Users-victorialiu-Coding--Projects-comp530-COMP432-A7
+  /76812668-b514-4693-83c0-686e6163f2ac/scratchpad/build/studentUnitTestStage1
+
+  You'll probably want to rebuild once with SCons yourself (scons, option 3)
+  before you hand it in.
+
+  Next: the breaking-change round from Section 2.1 of the handout. Send me the
+  breaking changes one at a time, and for each I'll make the change, run the
+  tests, and undo it. Also remember to record this exchange in PROMPTS.md.
+
+❯ <ide_selection>The user selected the lines 21 to 21 from
+  /Users/victorialiu/Coding__Projects/comp530/COMP432_A7/A7/PROMPTS.md:
+  Section 2.1
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ Yes, for the breaking changes, I want you to try a predicate that refers to
+  both sides is pushed down to the left, as well as a case where the checker no
+  longer compares the cost to see if it is correct.
+
+⏺ I'll start with the first breaking change. A disjunction that refers to both
+  sides will go into leftCNF instead of topCNF.
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/SFWQuery
+        .cc)
+  ⎿  Added 1 line, removed 1 line
+      115        for (auto &t : rightTables)
+      116          if (d->referencesTable (t.first))
+      117            refsRight = true;
+      118 -      if (refsLeft && !refsRight)                             
+      118 +      if (refsLeft)     // BREAKING CHANGE 1: a two-sided pred
+          +icate is pushed to the left                                   
+      119          leftCNF.push_back (d);
+      120        else if (refsRight && !refsLeft)
+      121          rightCNF.push_back (d);
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+⏺ The tests caught it. Undoing the change and confirming everything passes
+  again:
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/SFWQuery
+        .cc)
+  ⎿  Added 1 line, removed 1 line
+      115        for (auto &t : rightTables)
+      116          if (d->referencesTable (t.first))
+      117            refsRight = true;
+      118 -      if (refsLeft)     // BREAKING CHANGE 1: a two-sided pred
+          -icate is pushed to the left                                   
+      118 +      if (refsLeft && !refsRight)                             
+      119          leftCNF.push_back (d);
+      120        else if (refsRight && !refsLeft)
+      121          rightCNF.push_back (d);
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The tests caught the first breaking change, and I've undone it. All 186 checks
+  pass again.
+
+  Breaking change 1: a predicate that refers to both sides is pushed down to the
+  left. In SFWQuery.cc (Main/Execution/source/SFWQuery.cc), I changed the
+  leftCNF test from "refers to left and not to right" to "refers to left".
+
+  ┌────────────┬────────────────────────────────────────────────────────────┐
+  │    Test    │                           Result                           │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ 1–6        │ pass. No predicate in these queries refers to two tables,  │
+  │            │ so the change can't show.                                  │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ 7 (M3),    │ fail: the optimizer returned no plan                       │
+  │ 8a, 8b     │                                                            │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ 9 (M4)     │ fail: cost 801 instead of 10401, and both scans' output    │
+  │            │ schemas are wrong                                          │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ 10         │ fail: cost 35 instead of 55, and the scan schemas are      │
+  │            │ wrong                                                      │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ 11 (M5)    │ fail: cost 300001 instead of 155929.53                     │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ 12         │ fail: E3 cost 74.05 instead of 500073, then a segfault     │
+  │            │ (exit code 139) on E4                                      │
+  ├────────────┼────────────────────────────────────────────────────────────┤
+  │ 13–16      │ never ran, because of the crash                            │
+  └────────────┴────────────────────────────────────────────────────────────┘
+
+  The crash ended the run, so QUnit's final count was never printed. I think the
+  cause is this:
+  - The scan is handed a predicate on another table's attribute.
+  - MyDB_Stats::getAttVals returns 0 for that attribute, so the cost divides by
+    zero.
+  - If that makes the cost NaN, no split passes the < comparison, and the
+    recursive step returns a null plan.
+  - The caller then calls getStats() on it and crashes.
+
+  I haven't traced this step by step. Either way, the change was caught.
+
+  Breaking change 2: before I make it, one decision is open. checkPlan is still
+  the Stage 2 stub that always returns false, and none of the Stage 1 tests call
+  it. For this breaking change in Stage 1, which code should be changed so that
+  the cost is no longer compared?
+
+❯ <ide_opened_file>The user opened the file
+  /Users/victorialiu/Coding__Projects/comp530/COMP432_A7/A7/PROMPTS.md in the
+  IDE. This may or may not be related to the current task.</ide_opened_file>
+
+❯ Oh actually let's save that breaking change for the next stage. For the
+  second breaking stage that I do want you to make, let's have the returned
+  schema's attributes only include attributes in the join disjunctions instead
+  of the select statement too (i.e. would be caught by a test that selects
+  attributes that aren't mentioned in the disjunctions)
+
+⏺ I'll make the change in how each side's attributes are chosen: a side keeps
+  only the attributes that topCNF uses, and drops the ones that are only in A.
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/SFWQuery
+        .cc)
+  ⎿  Added 2 lines, removed 2 lines
+      131        MyDB_SchemaPtr res = make_shared <MyDB_Schema> ();
+      132        for (auto &t : side) {
+      133          for (auto &att : t.second->getSchema ()->getAtts ()) {
+      134 -          if (inA.count (att.first) > 0 ||                    
+      135 -            anyReferencesAtt (topCNF, t.first, baseAttName (t.
+          -first, att.first)))                                           
+      134 +          // BREAKING CHANGE 2: only the attributes used by to
+          +pCNF, not those in A                                          
+      135 +          if (anyReferencesAtt (topCNF, t.first, baseAttName (
+          +t.first, att.first)))                                         
+      136              res->appendAtt (att);
+      137          }
+      138        }
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Two schema checks caught it. Undoing the change and rerunning:
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/SFWQuery
+        .cc)
+  ⎿  Added 2 lines, removed 2 lines
+      131        MyDB_SchemaPtr res = make_shared <MyDB_Schema> ();
+      132        for (auto &t : side) {
+      133          for (auto &att : t.second->getSchema ()->getAtts ()) {
+      134 -          // BREAKING CHANGE 2: only the attributes used by to
+          -pCNF, not those in A                                          
+      135 -          if (anyReferencesAtt (topCNF, t.first, baseAttName (
+          -t.first, att.first)))                                         
+      134 +          if (inA.count (att.first) > 0 ||                    
+      135 +            anyReferencesAtt (topCNF, t.first, baseAttName (t.
+          +first, att.first)))                                           
+      136              res->appendAtt (att);
+      137          }
+      138        }
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Tests 9 and 10 caught the second breaking change, and I've undone it. All 186
+  checks pass again, and no breaking-change code is left in the file.
+
+  Breaking change 2: each side's output keeps only the attributes used by the
+  join predicates. In SFWQuery.cc (Main/Execution/source/SFWQuery.cc), I removed
+  the "or it's in A" condition when choosing leftAtts and rightAtts. Each side
+  then kept only the attributes that topCNF uses.
+
+  Result: 2 failed, 184 passed.
+
+  ┌───────┬─────────────────────────────────────────────────────────────────┐
+  │ Test  │                           What failed                           │
+  ├───────┼─────────────────────────────────────────────────────────────────┤
+  │ 9     │ The s scan output only s_s_nationkey. It dropped s_s_name,      │
+  │ (M4)  │ which the SELECT needs but no join predicate uses.              │
+  ├───────┼─────────────────────────────────────────────────────────────────┤
+  │ 10    │ The n scan output only n_n_regionkey. It dropped n_n_comment,   │
+  │       │ which is selected and appears in no disjunction.                │
+  └───────┴─────────────────────────────────────────────────────────────────┘
+
+  Every cost check still passed. MyDB_Stats keeps statistics for all of a
+  table's attributes no matter what the output schema holds, so a bad schema
+  doesn't change the cost. Only checks that look at the schema directly, like
+  these two, can catch this.
+
+  The first breaking change (a predicate on both sides pushed to the left) is in
+  my previous message. Both rounds, and the earlier questions and answers,
+  still need to go into PROMPTS.md. When you're ready, the next step is Stage 2,
+  checkPlan, along with the breaking change you saved for it.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/victorialiu/Coding__Projects/comp530/COMP432_A7/A7/PROMPTS.md in the
+  IDE. This may or may not be related to the current task.</ide_opened_file>
+
+❯ Stage 2: checkPlan: is this plan a correct plan for this query, correctly
+  costed?
+
+  This is Stage 2 of COMP 530 (Database System Implementation) Assignment 7
+  at Rice University. This assignment is being completed for academic purposes
+  by a student, with the help of an AI tool. The AI tool must restrict any code
+  or documentation it develops to the tasks directly requested in the remainder
+  of this prompt, and must complete those tasks using only general knowledge of
+  database systems and C++, the assignment handout, and the distributed code
+  base: no web search, and no code repositories. Where the handout leaves a
+  design decision open and this prompt does not settle it, the tool must ask
+  the
+  student rather than choose. When it asks, it must ask only: name the decision
+  that is open and stop. It must not list candidate answers, hint at what the
+  handout or the code base suggests, or propose a default for the student to
+  approve; the answer must be the student's own. Any other questions or
+  clarifications needed to complete the task must be directed back to the
+  student who wrote this prompt.
+  In Stage 2, development is restricted to the following existing files:
+    - Main/Execution/source/PlanChecker.cc
+    - Main/OptTest/headers/TestHelpers.h
+    - Main/OptTest/source/StudentQUnitStage2.cc
+
+  New header and source files may be created as necessary under
+  Main/Execution/headers, Main/Execution/source and Main/OptTest/headers (the
+  build picks them up automatically). No other existing file may be changed --
+  in particular not SFWQuery.cc (Stage 1 is closed), SFWQuery.h,
+  MyDB_LogicalOps.h, MyDB_Stats.h, MyDB_Stats.cc, ExprTree.h, anything under
+  Main/SQL, and nothing under Main/Catalog, Main/Record, Main/DatabaseTable or
+  Main/BufferMgr -- and test code goes only in the stage's
+  StudentQUnitStage2.cc file.
+
+  As in Stage 1, the handout gives the what; the design (what checkPlan
+  verifies and how, or what the memo table's key is and why) must come from
+  the student. Where this prompt does not say, ask; do not guess.
+  Here is my specification:
+  You match the aliased input table to a (table, alias) pair of the FROM clause
+  by calling getTables() on the SFWQuery. We want to make sure that each
+  (table, alias) pair is only scanned exactly once. The LogicalTableScan would
+  take the table with that specific alias as its input. We detect a scan of the
+  un-aliased table by calling getAlias from the FromItem struct, or detect a
+  second scan of the same alias by keeping track of all the aliases of tables
+  that have been scanned.
+
+  Two predicates should be compared by their string form, because even though
+  we know our optimizer uses the same object for each predicate, checkPlan
+  should work on any plan and we can’t assume that someone else’s code will
+  follow that.
+
+  The root needs the attributes in SELECT and GROUPBY and that’s it since
+  there’s nothing above it. At a join, it needs the attributes that it needs to
+  pass up, and attributes it needs to evaluate its own join condition. At a
+  scan, it only needs the attributes for the output, since the scan will apply
+  the predicate while reading the tables.
+
+  The checker recomputes the statistics with MyDB_Stats. At a scan, take the
+  stats of the input table and apply the scan's predicates with costSelection.
+  At a join, take the stats the checker just recalculated for the left and
+  right inputs and combine them with the join's predicates, using costJoin.
+  There needs to be some level of tolerance for doubles due to costSelection
+  charging fractions for certain conditions (i.e. 1/3), which may be inexact.
+
+  Since the checker doesn’t require the plan to be optimal, the checker will
+  pass it and won’t output any violations.
+
+  Some test suggestions I have include using multiple aliases on the same
+  table, using the same alias name on different tables (should fail), and more.
+  Please propose a final set of tests in
+  Main/OptTest/source/StudentQUnitStage1.cc, which I will approve, before you
+  write any code.
+
+⏺ I'll look at the Stage 2 files and the FROM-clause structures before I propose
+  anything.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Before I propose tests: your spec says to put them in StudentQUnitStage1.cc,
+  but the Stage 2 preamble limits test code to StudentQUnitStage2.cc. I'll
+  assume you meant Stage 2, and I've proposed the tests for that file. No code
+  is written yet.
+
+  Open decisions
+
+  Please answer these before I write code.
+
+  1. A scan's alias. How does the checker read, from a LogicalTableScan's input
+     table, which alias it is scanning, and so tell an un-aliased table from an
+     aliased one?
+  2. Which tables a predicate refers to. How does the checker decide this, to
+     confirm that a predicate sits at an op whose inputs contain every one of
+     those tables?
+  3. Predicates the query doesn't have. What does the checker do with a
+     predicate in the plan that matches none of the query's predicates?
+  4. Repeated predicates. How are predicates matched when the query has two
+     predicates with the same string form?
+  5. Which statistics are compared. For each op, which parts of its statistics
+     does the checker compare with the recomputed MyDB_Stats?
+  6. Tolerance. What tolerance does the checker use when it compares doubles?
+  7. Checking claimedCost. Which tuple counts are summed to check claimedCost?
+
+  Proposed tests in StudentQUnitStage2.cc
+
+  Most bad plans are built by hand with two new helpers in TestHelpers.h
+  (Main/OptTest/headers/TestHelpers.h):
+  - makeScan (allTables, table, alias, predicates, outputAtts) builds a scan and
+    computes its stats with MyDB_Stats.
+  - makeJoin (left, right, predicates, outputAtts) builds a join and computes
+    its stats with costJoin.
+
+  Each bad plan breaks one rule and otherwise has correct stats and cost, so a
+  rejection points to that rule. Predicates are taken from the query's own
+  getAllPredicates().
+
+  #: 1
+  Test: E3 with its own cost; E3 with cost + 1 (the existing test)
+  Expected: accept; reject
+  ────────────────────────────────────────
+  #: 2
+  Test: The optimizer's plan for each of E1–E6, J3–J6, M1–M9 and the four
+    Stage 1 custom queries
+  Expected: all accepted
+  ────────────────────────────────────────
+  #: 3
+  Test: Plan that isn't optimal: M4 with n.n_name = "FRANCE" applied at the
+    join instead of the nation scan. The n scan outputs {n_n_nationkey,
+    n_n_name}. Hand cost: 25 + 10000 + 10000 joined, then /25 → 400, total
+    10425 (optimal is 10401)
+  Expected: accept
+  ────────────────────────────────────────
+  #: 4
+  Test: Self join (M5), plan built by hand
+  Expected: accept
+  ────────────────────────────────────────
+  #: 5
+  Test: M5 with both scans reading alias c1
+  Expected: reject (c1 scanned twice, c2 never)
+  ────────────────────────────────────────
+  #: 6
+  Test: M2 with the n scan reading region aliased as n: the same alias on a
+    different table
+  Expected: reject
+  ────────────────────────────────────────
+  #: 7
+  Test: M2 with the r scan reading the un-aliased region table
+  Expected: reject
+  ────────────────────────────────────────
+  #: 8
+  Test: M1 with only the nation scan as the plan
+  Expected: reject (r never scanned)
+  ────────────────────────────────────────
+  #: 9
+  Test: M2 with r_name = "AMERICA" dropped from the r scan
+  Expected: reject
+  ────────────────────────────────────────
+  #: 10
+  Test: M2 with r_name = "AMERICA" applied both in the r scan and at the join
+  Expected: reject
+  ────────────────────────────────────────
+  #: 11
+  Test: M3 with the two-table OR moved into the n scan
+  Expected: reject (that scan's input doesn't contain r)
+  ────────────────────────────────────────
+  #: 12
+  Test: Plan from one parse of M3 checked against a second, separate parse of
+    M3: equal strings, different objects
+  Expected: accept
+  ────────────────────────────────────────
+  #: 13
+  Test: M4 with an extra attribute (n_n_comment) in the n scan's output
+  Expected: reject
+  ────────────────────────────────────────
+  #: 14
+  Test: M4 with s_s_nationkey missing from the s scan's output (the join needs
+    it)
+  Expected: reject
+  ────────────────────────────────────────
+  #: 15
+  Test: M4 with s_s_name missing from the root's output (SELECT needs it)
+  Expected: reject
+  ────────────────────────────────────────
+  #: 16
+  Test: M2 with the r scan's stats computed without its predicate, and the
+    cost made to match
+  Expected: reject
+  ────────────────────────────────────────
+  #: 17
+  Test: Join stats from the wrong predicate order: the query of Stage 1 test
+    8a, with the join's stats computed from 8b's order (1 instead of 5), and
+    the cost made to match
+  Expected: reject
+  ────────────────────────────────────────
+  #: 18
+  Test: Tolerance: Stage 1 test 6's query (cost 30 + 125/3), with the cost
+    claimed as 71.6666667
+  Expected: accept; the exact values depend on your answer to question 6
+  ────────────────────────────────────────
+  #: 19
+  Test: A null plan
+  Expected: reject
+
+  On your "same alias name on different tables" suggestion: a query like from
+  nation as x, region as x is probably rejected by the semantic check, so it
+  would never reach checkPlan. Test 6 covers the plan-level version instead: an
+  alias attached to the wrong table.
+
+  Please say which tests you approve or reject, and answer the seven questions.
+
+❯ <ide_selection>The user selected the lines 77 to 77 from /Users/victorialiu/C
+  oding__Projects/comp530/COMP432_A7/A7/Main/SQL/headers/ExprTree.h:
+  referencesTable
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ Yes you are right I meant StudentQUnitStage2.cc
+
+  Here are the answers to your questions:
+  1. You shouldn’t derive the alias by splitting a name at its underscore as
+  table names can also contain underscores, but instead using something like
+  getTables () which returns (table name, alias) pairs.
+  2. You can use the referencesTable(string alias) function on its own alias
+  for scans and the logical operation’s childrens’ aliases for joins. You would
+  make sure that the predicate’s set of referred to tables is a subset for the
+  tables referenced by its joins.
+  3. This is a violation so the checker should fail the check because nothing
+  else should be applied. Print a message and continue to check for other
+  violations.
+  4. If there are repeated predicates, we just need to know if the frequency is
+  correct so it doesn't matter how the predicates are matched.
+  5. The op’s tuple count and the distinct-value counts for each attribute.
+  6. We can use a relative tolerance (i.e. within 0.1% of the total cost)
+  7. Sum the tuple counts of every join and scan to compare with claimedCost.
+
+  The tests look good to me.
+  ⎿  1 skill available
+
+⏺ Thanks, that settles all seven. Before writing the code I'll check how the
+  provided OptQUnit tests treat cost tolerance, since answer 6 may interact with
+  test 1.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Your answer 6 conflicts with a provided test: OptQUnit test 5 rejects E4's
+  cost + 1 (about 0.00004% of 2.61 million), and Stage 2 test 1 does the same
+  for E3, which a 0.1% tolerance would accept. I'll implement your spec with the
+  tolerance in one named constant, run everything, then ask how you want this
+  resolved. · summary
+
+⏺ Write(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanCheck
+       er.cc)
+  ⎿  Added 232 lines, removed 2 lines
+       10  // headers/SFWQuery.h, above the declaration of checkPlan (). 
+            Print a message for every
+       11  // violation you find, and return true only if there were none
+           .
+       12 
+       13 +// relative tolerance used for every comparison of doubles (st
+          +atistics and the cost)                                        
+       14 +static const double CHECK_TOLERANCE = 0.001;                  
+       15 +                                                              
+       16 +static bool withinTolerance (double a, double b) {            
+       17 +  if (a == b)                                                 
+       18 +    return true;                                              
+       19 +  return fabs (a - b) <= CHECK_TOLERANCE * max (fabs (a), fabs
+          + (b));                                                        
+       20 +}                                                             
+       21 +                                                              
+       22 +// everything the recursive check needs to know about the quer
+          +y, and what it has seen so far                                
+       23 +struct PlanCheckContext {                                     
+       24 +  vector <pair <string, string>> *tables;               // the
+          + FROM clause's (table name, alias) pairs                      
+       25 +  map <string, MyDB_TablePtr> *allTables;               // eve
+          +ry table in the database, by name                             
+       26 +  map <string, int> scansPerAlias;              // how many ti
+          +mes each alias was scanned                                    
+       27 +  map <string, int> planPredicates;             // how many ti
+          +mes each predicate (by string) was applied                    
+       28 +  double sumOfTuples = 0;                               // the
+          + sum of the tuple counts of every op                          
+       29 +  bool ok = true;                                             
+       30 +                                                              
+       31 +  void violation (string msg) {                               
+       32 +    cout << "checkPlan violation: " << msg << "\n";           
+       33 +    ok = false;                                               
+       34 +  }                                                           
+       35 +};                                                            
+       36 +                                                              
+       37 +// what the check of one op reports to its parent             
+       38 +struct CheckedOp {                                            
+       39 +  MyDB_StatsPtr stats;          // the statistics recomputed b
+          +y the checker                                                 
+       40 +  set <string> aliases;         // the aliases scanned below (
+          +and at) this op                                               
+       41 +  set <string> atts;            // every attribute of those al
+          +iased tables                                                  
+       42 +};                                                            
+       43 +                                                              
+       44 +// true if aliasedTable is base table tableName aliased as ali
+          +as: same name, and its schema is                              
+       45 +// the base table's schema with each attribute named alias_att
+       46 +static bool isAliasOf (MyDB_TablePtr aliasedTable, string tabl
+          +eName, string alias,                                          
+       47 +  map <string, MyDB_TablePtr> &allTables) {                   
+       48 +                                                              
+       49 +  if (aliasedTable->getName () != tableName || allTables.count
+          + (tableName) == 0)                                            
+       50 +    return false;                                             
+       51 +  auto &mine = aliasedTable->getSchema ()->getAtts ();        
+       52 +  auto &base = allTables[tableName]->getSchema ()->getAtts ();
+       53 +  if (mine.size () != base.size ())                           
+       54 +    return false;                                             
+       55 +  for (size_t i = 0; i < mine.size (); i++)                   
+       56 +    if (mine[i].first != alias + "_" + base[i].first)         
+       57 +      return false;                                           
+       58 +  return true;                                                
+       59 +}                                                             
+       60 +                                                              
+       61 +// every attribute (named alias_att) that some expression in e
+          +xprs refers to                                                
+       62 +static set <string> attsReferenced (vector <ExprTreePtr> &expr
+          +s, PlanCheckContext &ctx) {                                   
+       63 +  set <string> res;                                           
+       64 +  for (auto &t : *ctx.tables) {                               
+       65 +    if (ctx.allTables->count (t.first) == 0)                  
+       66 +      continue;                                               
+       67 +    for (auto &att : (*ctx.allTables)[t.first]->getSchema ()->
+          +getAtts ())                                                   
+       68 +      for (auto &e : exprs)                                   
+       69 +        if (e->referencesAtt (t.second, att.first))           
+       70 +          res.insert (t.second + "_" + att.first);            
+       71 +  }                                                           
+       72 +  return res;                                                 
+       73 +}                                                             
+       74 +                                                              
+       75 +// records each of an op's predicates, and checks that every t
+          +able it refers to is under the op                             
+       76 +static void checkPredicates (vector <ExprTreePtr> &preds, set 
+          +<string> &aliasesBelow,                                       
+       77 +  string opName, PlanCheckContext &ctx) {                     
+       78 +                                                              
+       79 +  for (auto &p : preds) {                                     
+       80 +    ctx.planPredicates[p->toString ()]++;                     
+       81 +    for (auto &t : *ctx.tables)                               
+       82 +      if (p->referencesTable (t.second) && aliasesBelow.count 
+          +(t.second) == 0)                                              
+       83 +        ctx.violation ("predicate " + p->toString () + " is ap
+          +plied at " + opName +                                         
+       84 +          ", whose inputs do not contain " + t.second);       
+       85 +  }                                                           
+       86 +}                                                             
+       87 +                                                              
+       88 +// checks that an op's output schema is exactly the attributes
+          + needed above it                                              
+       89 +static void checkSchema (LogicalOpPtr op, set <string> &needed
+          +Above, set <string> &available,                               
+       90 +  string opName, PlanCheckContext &ctx) {                     
+       91 +                                                              
+       92 +  set <string> expected;                                      
+       93 +  for (auto &a : neededAbove)                                 
+       94 +    if (available.count (a) > 0)                              
+       95 +      expected.insert (a);                                    
+       96 +  set <string> actual;                                        
+       97 +  for (auto &a : op->getOutputTable ()->getSchema ()->getAtts 
+          +())                                                           
+       98 +    actual.insert (a.first);                                  
+       99 +  for (auto &a : expected)                                    
+      100 +    if (actual.count (a) == 0)                                
+      101 +      ctx.violation (opName + " does not output " + a + ", whi
+          +ch is needed above it");                                      
+      102 +  for (auto &a : actual)                                      
+      103 +    if (expected.count (a) == 0)                              
+      104 +      ctx.violation (opName + " outputs " + a + ", which is no
+          +t needed above it");                                          
+      105 +}                                                             
+      106 +                                                              
+      107 +// checks that an op's statistics are the ones the checker rec
+          +omputed                                                       
+      108 +static void checkStats (LogicalOpPtr op, MyDB_StatsPtr recompu
+          +ted, set <string> &atts,                                      
+      109 +  string opName, PlanCheckContext &ctx) {                     
+      110 +                                                              
+      111 +  MyDB_StatsPtr claimed = op->getStats ();                    
+      112 +  if (claimed == nullptr) {                                   
+      113 +    ctx.violation (opName + " has no statistics");            
+      114 +    return;                                                   
+      115 +  }                                                           
+      116 +  if (!withinTolerance (claimed->getTupleCount (), recomputed-
+          +>getTupleCount ()))                                           
+      117 +    ctx.violation (opName + " claims " + to_string (claimed->g
+          +etTupleCount ()) +                                            
+      118 +      " tuples, but MyDB_Stats computes " + to_string (recompu
+          +ted->getTupleCount ()));                                      
+      119 +  for (auto &a : atts)                                        
+      120 +    if (!withinTolerance (claimed->getAttVals (a), recomputed-
+          +>getAttVals (a)))                                             
+      121 +      ctx.violation (opName + " claims " + to_string (claimed-
+          +>getAttVals (a)) +                                            
+      122 +        " distinct values for " + a + ", but MyDB_Stats comput
+          +es " +                                                        
+      123 +        to_string (recomputed->getAttVals (a)));              
+      124 +}                                                             
+      125 +                                                              
+      126 +// checks op and everything below it.  neededAbove is every at
+          +tribute the op's parent needs                                 
+      127 +// from it (the parent's output, plus what the parent's predic
+          +ates use)                                                     
+      128 +static CheckedOp checkOp (LogicalOpPtr op, set <string> needed
+          +Above, PlanCheckContext &ctx) {                               
+      129 +                                                              
+      130 +  CheckedOp res;                                              
+      131 +  res.stats = make_shared <MyDB_Stats> ();                    
+      132 +                                                              
+      133 +  if (op == nullptr) {                                        
+      134 +    ctx.violation ("the plan contains a null op");            
+      135 +    return res;                                               
+      136 +  }                                                           
+      137 +                                                              
+      138 +  if (op->isTableScan ()) {                                   
+      139 +                                                              
+      140 +    LogicalTableScan *scan = op->toTableScan ();              
+      141 +    MyDB_TablePtr input = scan->getInputTable ();             
+      142 +    string opName = "the scan of " + input->getName ();       
+      143 +                                                              
+      144 +    // which (table, alias) pair of the FROM clause does this 
+          +scan read?                                                    
+      145 +    bool found = false;                                       
+      146 +    for (auto &t : *ctx.tables) {                             
+      147 +      if (isAliasOf (input, t.first, t.second, *ctx.allTables)
+          +) {                                                           
+      148 +        found = true;                                         
+      149 +        res.aliases.insert (t.second);                        
+      150 +        ctx.scansPerAlias[t.second]++;                        
+      151 +        opName = "the scan of " + t.first + " as " + t.second;
+      152 +        break;                                                
+      153 +      }                                                       
+      154 +    }                                                         
+      155 +    if (!found)                                               
+      156 +      ctx.violation (opName + " reads a table that is not one 
+          +of the FROM clause's "                                        
+      157 +        "(table, alias) pairs, aliased");                     
+      158 +                                                              
+      159 +    for (auto &a : input->getSchema ()->getAtts ())           
+      160 +      res.atts.insert (a.first);                              
+      161 +                                                              
+      162 +    checkPredicates (scan->getPredicates (), res.aliases, opNa
+          +me, ctx);                                                     
+      163 +                                                              
+      164 +    vector <ExprTreePtr> preds = scan->getPredicates ();      
+      165 +    res.stats = make_shared <MyDB_Stats> (input)->costSelectio
+          +n (preds);                                                    
+      166 +    checkStats (op, res.stats, res.atts, opName, ctx);        
+      167 +    checkSchema (op, neededAbove, res.atts, opName, ctx);     
+      168 +                                                              
+      169 +  } else if (op->isJoin ()) {                                 
+      170 +                                                              
+      171 +    LogicalJoin *join = op->toJoin ();                        
+      172 +    string opName = "the join producing " + op->getOutputTable
+          + ()->getName ();                                              
+      173 +                                                              
+      174 +    // what the inputs must provide: this join's output, and w
+          +hat its predicates use                                        
+      175 +    set <string> needed;                                      
+      176 +    for (auto &a : op->getOutputTable ()->getSchema ()->getAtt
+          +s ())                                                         
+      177 +      needed.insert (a.first);                                
+      178 +    for (auto &a : attsReferenced (join->getPredicates (), ctx
+          +))                                                            
+      179 +      needed.insert (a);                                      
+      180 +                                                              
+      181 +    CheckedOp left = checkOp (join->getLeftInput (), needed, c
+          +tx);                                                          
+      182 +    CheckedOp right = checkOp (join->getRightInput (), needed,
+          + ctx);                                                        
+      183 +    res.aliases = left.aliases;                               
+      184 +    res.aliases.insert (right.aliases.begin (), right.aliases.
+          +end ());                                                      
+      185 +    res.atts = left.atts;                                     
+      186 +    res.atts.insert (right.atts.begin (), right.atts.end ()); 
+      187 +                                                              
+      188 +    checkPredicates (join->getPredicates (), res.aliases, opNa
+          +me, ctx);                                                     
+      189 +                                                              
+      190 +    vector <ExprTreePtr> preds = join->getPredicates ();      
+      191 +    res.stats = left.stats->costJoin (preds, right.stats);    
+      192 +    checkStats (op, res.stats, res.atts, opName, ctx);        
+      193 +    checkSchema (op, neededAbove, res.atts, opName, ctx);     
+      194 +                                                              
+      195 +  } else {                                                    
+      196 +    ctx.violation ("the plan contains an op that is neither a 
+          +table scan nor a join");                                      
+      197 +    return res;                                               
+      198 +  }                                                           
+      199 +                                                              
+      200 +  if (op->getStats () != nullptr)                             
+      201 +    ctx.sumOfTuples += op->getStats ()->getTupleCount ();     
+      202 +  return res;                                                 
+      203 +}                                                             
+      204 +                                                              
+      205  bool SFWQuery :: checkPlan (LogicalOpPtr plan, double claimedC
+           ost, map <string, MyDB_TablePtr> &allTables) {
+      206 
+       15 -  // TODO                                                     
+       16 -  return false;                                               
+      207 +  PlanCheckContext ctx;                                       
+      208 +  ctx.tables = &tablesToProcess;                              
+      209 +  ctx.allTables = &allTables;                                 
+      210 +                                                              
+      211 +  if (plan == nullptr) {                                      
+      212 +    ctx.violation ("the plan is null");                       
+      213 +    return false;                                             
+      214 +  }                                                           
+      215 +                                                              
+      216 +  // the root must output exactly the attributes in the SELECT
+          + and GROUP BY clauses                                         
+      217 +  set <string> rootNeeds = attsReferenced (valuesToSelect, ctx
+          +);                                                            
+      218 +  for (auto &a : attsReferenced (groupingClauses, ctx))       
+      219 +    rootNeeds.insert (a);                                     
+      220 +                                                              
+      221 +  checkOp (plan, rootNeeds, ctx);                             
+      222 +                                                              
+      223 +  // every (table, alias) pair is scanned exactly once        
+      224 +  for (auto &t : tablesToProcess)                             
+      225 +    if (ctx.scansPerAlias[t.second] != 1)                     
+      226 +      ctx.violation (t.first + " as " + t.second + " is scanne
+          +d " +                                                         
+      227 +        to_string (ctx.scansPerAlias[t.second]) + " times, not
+          + once");                                                      
+      228 +                                                              
+      229 +  // every predicate of the query is applied exactly once, and
+          + nothing else is applied                                      
+      230 +  map <string, int> queryPredicates;                          
+      231 +  for (auto &p : getAllPredicates ())                         
+      232 +    queryPredicates[p->toString ()]++;                        
+      233 +  for (auto &p : queryPredicates)                             
+      234 +    if (ctx.planPredicates[p.first] != p.second)              
+      235 +      ctx.violation ("predicate " + p.first + " is applied " +
+      236 +        to_string (ctx.planPredicates[p.first]) + " times, not
+          + " + to_string (p.second));                                   
+      237 +  for (auto &p : ctx.planPredicates)                          
+      238 +    if (p.second > 0 && queryPredicates.count (p.first) == 0) 
+      239 +      ctx.violation ("predicate " + p.first + " is not one of 
+          +the query's predicates");                                     
+      240 +                                                              
+      241 +  // the tuple counts of all of the ops sum to the claimed cos
+          +t                                                             
+      242 +  if (!withinTolerance (ctx.sumOfTuples, claimedCost))        
+      243 +    ctx.violation ("the ops' tuple counts sum to " + to_string
+          + (ctx.sumOfTuples) +                                          
+      244 +      ", but the claimed cost is " + to_string (claimedCost));
+      245 +                                                              
+      246 +  return ctx.ok;                                              
+      247  }
+      248 
+      249  #endif
+
+⏺ Now the test helpers for building plans by hand:
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/OptTest/headers/TestHelpe
+        rs.h)
+  ⎿  Added 64 lines
+      174    return nullptr;
+      175  }
+      176 
+      177 +// ---- building plans by hand (Stage 2) ----                 
+      178 +                                                              
+      179 +// a new output table named temp_N, whose schema is the named 
+          +attributes, with their types                                  
+      180 +// taken from the given source tables                         
+      181 +inline MyDB_TablePtr makeOutputTable (vector <MyDB_TablePtr> s
+          +ources, vector <string> atts) {                               
+      182 +  static int counter = 0;                                     
+      183 +  MyDB_SchemaPtr schema = make_shared <MyDB_Schema> ();       
+      184 +  for (auto &name : atts)                                     
+      185 +    for (auto &src : sources)                                 
+      186 +      for (auto &a : src->getSchema ()->getAtts ())           
+      187 +        if (a.first == name)                                  
+      188 +          schema->appendAtt (a);                              
+      189 +  string tableName = "hand_temp_" + to_string (counter++);    
+      190 +  return make_shared <MyDB_Table> (tableName, tableName, schem
+          +a);                                                           
+      191 +}                                                             
+      192 +                                                              
+      193 +// a scan of input (already aliased, or not), applying preds, 
+          +outputting atts, with the                                     
+      194 +// statistics MyDB_Stats computes                             
+      195 +inline LogicalOpPtr makeScanOf (MyDB_TablePtr input, vector <E
+          +xprTreePtr> preds, vector <string> atts) {                    
+      196 +  vector <ExprTreePtr> copy = preds;                          
+      197 +  MyDB_StatsPtr stats = make_shared <MyDB_Stats> (input)->cost
+          +Selection (copy);                                             
+      198 +  return make_shared <LogicalTableScan> (input, makeOutputTabl
+          +e ({input}, atts), stats, preds);                             
+      199 +}                                                             
+      200 +                                                              
+      201 +// a scan of table tableName aliased as alias                 
+      202 +inline LogicalOpPtr makeScan (map <string, MyDB_TablePtr> &all
+          +Tables, string tableName, string alias,                       
+      203 +  vector <ExprTreePtr> preds, vector <string> atts) {         
+      204 +  return makeScanOf (allTables[tableName]->alias (alias), pred
+          +s, atts);                                                     
+      205 +}                                                             
+      206 +                                                              
+      207 +// every input table scanned under op                         
+      208 +inline vector <MyDB_TablePtr> inputTables (LogicalOpPtr op) { 
+      209 +  vector <LogicalTableScan *> scans;                          
+      210 +  collectScans (op, scans);                                   
+      211 +  vector <MyDB_TablePtr> res;                                 
+      212 +  for (auto s : scans)                                        
+      213 +    res.push_back (s->getInputTable ());                      
+      214 +  return res;                                                 
+      215 +}                                                             
+      216 +                                                              
+      217 +// a join of left and right, applying preds, outputting atts, 
+          +with the statistics costJoin                                  
+      218 +// computes from the two inputs' statistics                   
+      219 +inline LogicalOpPtr makeJoin (LogicalOpPtr left, LogicalOpPtr 
+          +right, vector <ExprTreePtr> preds,                            
+      220 +  vector <string> atts) {                                     
+      221 +  vector <ExprTreePtr> copy = preds;                          
+      222 +  MyDB_StatsPtr stats = left->getStats ()->costJoin (copy, rig
+          +ht->getStats ());                                             
+      223 +  vector <MyDB_TablePtr> sources = inputTables (left);        
+      224 +  for (auto &t : inputTables (right))                         
+      225 +    sources.push_back (t);                                    
+      226 +  return make_shared <LogicalJoin> (left, right, makeOutputTab
+          +le (sources, atts), preds, stats);                            
+      227 +}                                                             
+      228 +                                                              
+      229 +// the same op, with its statistics replaced (for plans whose 
+          +statistics are wrong)                                         
+      230 +inline LogicalOpPtr withStats (LogicalOpPtr op, MyDB_StatsPtr 
+          +stats) {                                                      
+      231 +  if (op->isTableScan ()) {                                   
+      232 +    LogicalTableScan *s = op->toTableScan ();                 
+      233 +    return make_shared <LogicalTableScan> (s->getInputTable ()
+          +, op->getOutputTable (), stats,                               
+      234 +      s->getPredicates ());                                   
+      235 +  }                                                           
+      236 +  LogicalJoin *j = op->toJoin ();                             
+      237 +  return make_shared <LogicalJoin> (j->getLeftInput (), j->get
+          +RightInput (), op->getOutputTable (),                         
+      238 +    j->getPredicates (), stats);                              
+      239 +}                                                             
+      240 +                                                              
+      241  // relative comparison of two costs
+      242  inline bool closeEnough (double a, double b, double rel = 1e-6
+           ) {
+      243    double m = max (1.0, max (fabs (a), fabs (b)));
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/OptTest/headers/TestHelpe
+        rs.h)
+  ⎿  Added 2 lines
+       6  #include "ParserTypes.h"
+       7  #include "MyDB_Catalog.h"
+       8  #include "MyDB_Table.h"
+       9 +#include "MyDB_Stats.h"                                        
+      10 +#include "MyDB_LogicalOps.h"                                   
+      11  #include <chrono>
+      12  #include <cmath>
+      13  #include <map>
+
+⏺ Now the Stage 2 tests:
+
+⏺ Write(~/Coding__Projects/comp530/COMP432_A7/A7/Main/OptTest/source/StudentQUni
+       tStage2.cc)
+  ⎿  Added 369 lines
+      22  **   studentUnitTestStage2 N only   run N and stop **
+      23  ****************************************************/
+      24 
+      25 +// Plans built by hand use makeScan / makeJoin (TestHelpers.h),
+         + which compute each op's                                       
+      26 +// statistics with MyDB_Stats, so a damaged plan breaks only th
+         +e rule the test is about.  The                                 
+      27 +// claimed cost of a hand-built plan is sumTupleCounts (plan) u
+         +nless the test says otherwise.                                 
+      28 +// Predicates come from the query itself: preds[i] is the i-th 
+         +entry of getAllPredicates ().                                  
+      29 +                                                               
+      30  #include "QUnit.h"
+      31  #include "Queries.h"
+      32  #include "TestHelpers.h"
+     ...
+      38 
+      39  static bool runOne = false;
+      40 
+      41 +static const string SQL_8A = "select n.n_name from nation as n,
+         + region as r where "                                           
+      42 +  "(n.n_regionkey = r.r_regionkey) and (r.r_name = n.n_name)"; 
+      43 +static const string SQL_8B = "select n.n_name from nation as n,
+         + region as r where "                                           
+      44 +  "(r.r_name = n.n_name) and (n.n_regionkey = r.r_regionkey)"; 
+      45 +static const string SQL_NO_TABLE = "select n.n_name, r.r_name f
+         +rom nation as n, region as r where (1 < 2)";                   
+      46 +static const string SQL_COMMENT = "select n.n_comment from nati
+         +on as n, region as r where "                                   
+      47 +  "(n.n_regionkey = r.r_regionkey)";                           
+      48 +                                                               
+      49  int main (int argc, char *argv[]) {
+      50    int start = 1;
+      51    if (argc > 1 && argv[1][0] >= '0' && argv[1][0] <= '9') {
+     ...
+       81    FALLTHROUGH_INTENDED;
+       82    if (runOne) break;
+       83 
+       84 +  case 2:                                                     
+       85 +  {                                                           
+       86 +    // every plan the optimizer produces is accepted          
+       87 +    cout << "TEST 2...optimizer plans accepted..." << endl;   
+       88 +    vector <string> sqls;                                     
+       89 +    for (string name : {"E1", "E2", "E3", "E4", "E5", "E6", "J
+          +3", "J4", "J5", "J6",                                         
+       90 +      "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9"})  
+       91 +      sqls.push_back (query (name).sql);                      
+       92 +    for (string s : {SQL_8A, SQL_8B, SQL_NO_TABLE, SQL_COMMENT
+          +})                                                            
+       93 +      sqls.push_back (s);                                     
+       94 +    int i = 0;                                                
+       95 +    for (auto &sql : sqls) {                                  
+       96 +      Optimized o (allTables, sql);                           
+       97 +      bool good = o.check (allTables);                        
+       98 +      cout << "    query " << i++ << "..." << (good ? "accepte
+          +d" : "REJECTED") << endl;                                     
+       99 +      QUNIT_IS_TRUE (good);                                   
+      100 +    }                                                         
+      101 +  }                                                           
+      102 +  FALLTHROUGH_INTENDED;                                       
+      103 +  if (runOne) break;                                          
+      104 +                                                              
+      105 +  case 3:                                                     
+      106 +  {                                                           
+      107 +    // a correct plan that is not optimal: M4 with n_name = "F
+          +RANCE" applied at the join.                                   
+      108 +    // Scans 25 + 10000; join on nationkey (10000 / 25) * (25 
+          +/ 25) * 25 = 10000, then                                      
+      109 +    // n_name (V = 25) leaves 400.  Total 10425 (the optimal p
+          +lan costs 10401)                                              
+      110 +    cout << "TEST 3...non-optimal plan accepted..." << flush; 
+      111 +    Optimized o (allTables, query ("M4").sql);                
+      112 +    QUNIT_IS_TRUE (o.ok ());                                  
+      113 +    if (o.ok ()) {                                            
+      114 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      115 +      LogicalOpPtr s = makeScan (allTables, "supplier", "s", {
+          +}, {"s_s_name", "s_s_nationkey"});                            
+      116 +      LogicalOpPtr n = makeScan (allTables, "nation", "n", {},
+          + {"n_n_nationkey", "n_n_name"});                              
+      117 +      LogicalOpPtr plan = makeJoin (s, n, {preds[0], preds[1]}
+          +, {"s_s_name"});                                              
+      118 +      QUNIT_IS_TRUE (closeEnough (sumTupleCounts (plan), 10425
+          +, 1e-6));                                                     
+      119 +      bool good = o.check (plan, 10425, allTables);           
+      120 +      cout << (good ? "accepted" : "REJECTED") << endl;       
+      121 +      QUNIT_IS_TRUE (good);                                   
+      122 +    }                                                         
+      123 +  }                                                           
+      124 +  FALLTHROUGH_INTENDED;                                       
+      125 +  if (runOne) break;                                          
+      126 +                                                              
+      127 +  case 4:                                                     
+      128 +  {                                                           
+      129 +    // a self join built by hand: customer as c1 and as c2    
+      130 +    cout << "TEST 4...self join accepted..." << flush;        
+      131 +    Optimized o (allTables, query ("M5").sql);                
+      132 +    QUNIT_IS_TRUE (o.ok ());                                  
+      133 +    if (o.ok ()) {                                            
+      134 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      135 +      LogicalOpPtr c1 = makeScan (allTables, "customer", "c1",
+          + {preds[1]}, {"c1_c_name", "c1_c_nationkey"});                
+      136 +      LogicalOpPtr c2 = makeScan (allTables, "customer", "c2",
+          + {}, {"c2_c_name", "c2_c_nationkey"});                        
+      137 +      LogicalOpPtr plan = makeJoin (c1, c2, {preds[0]}, {"c1_c
+          +_name", "c2_c_name"});                                        
+      138 +      bool good = o.check (plan, sumTupleCounts (plan), allTab
+          +les);                                                         
+      139 +      cout << (good ? "accepted" : "REJECTED") << endl;       
+      140 +      QUNIT_IS_TRUE (good);                                   
+      141 +    }                                                         
+      142 +  }                                                           
+      143 +  FALLTHROUGH_INTENDED;                                       
+      144 +  if (runOne) break;                                          
+      145 +                                                              
+      146 +  case 5:                                                     
+      147 +  {                                                           
+      148 +    // M5 with both scans reading alias c1: c1 is scanned twic
+          +e and c2 never                                                
+      149 +    cout << "TEST 5...same alias scanned twice rejected..." <<
+          + flush;                                                       
+      150 +    Optimized o (allTables, query ("M5").sql);                
+      151 +    QUNIT_IS_TRUE (o.ok ());                                  
+      152 +    if (o.ok ()) {                                            
+      153 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      154 +      LogicalOpPtr a = makeScan (allTables, "customer", "c1", 
+          +{preds[1]}, {"c1_c_name", "c1_c_nationkey"});                 
+      155 +      LogicalOpPtr b = makeScan (allTables, "customer", "c1", 
+          +{}, {"c1_c_name", "c1_c_nationkey"});                         
+      156 +      LogicalOpPtr plan = makeJoin (a, b, {preds[0]}, {"c1_c_n
+          +ame"});                                                       
+      157 +      bool bad = o.check (plan, sumTupleCounts (plan), allTabl
+          +es);                                                          
+      158 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      159 +      QUNIT_IS_TRUE (!bad);                                   
+      160 +    }                                                         
+      161 +  }                                                           
+      162 +  FALLTHROUGH_INTENDED;                                       
+      163 +  if (runOne) break;                                          
+      164 +                                                              
+      165 +  case 6:                                                     
+      166 +  {                                                           
+      167 +    // M2 with the scan under alias n reading region, not nati
+          +on                                                            
+      168 +    cout << "TEST 6...alias on the wrong table rejected..." <<
+          + flush;                                                       
+      169 +    Optimized o (allTables, query ("M2").sql);                
+      170 +    QUNIT_IS_TRUE (o.ok ());                                  
+      171 +    if (o.ok ()) {                                            
+      172 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      173 +      LogicalOpPtr n = makeScan (allTables, "region", "n", {},
+          + {"n_r_name"});                                               
+      174 +      LogicalOpPtr r = makeScan (allTables, "region", "r", {pr
+          +eds[0]}, {"r_r_name"});                                       
+      175 +      LogicalOpPtr plan = makeJoin (n, r, {}, {"n_r_name", "r_
+          +r_name"});                                                    
+      176 +      bool bad = o.check (plan, sumTupleCounts (plan), allTabl
+          +es);                                                          
+      177 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      178 +      QUNIT_IS_TRUE (!bad);                                   
+      179 +    }                                                         
+      180 +  }                                                           
+      181 +  FALLTHROUGH_INTENDED;                                       
+      182 +  if (runOne) break;                                          
+      183 +                                                              
+      184 +  case 7:                                                     
+      185 +  {                                                           
+      186 +    // M2 with the region scan reading the un-aliased region t
+          +able                                                          
+      187 +    cout << "TEST 7...un-aliased scan rejected..." << flush;  
+      188 +    Optimized o (allTables, query ("M2").sql);                
+      189 +    QUNIT_IS_TRUE (o.ok ());                                  
+      190 +    if (o.ok ()) {                                            
+      191 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      192 +      LogicalOpPtr n = makeScan (allTables, "nation", "n", {},
+          + {"n_n_name"});                                               
+      193 +      LogicalOpPtr r = makeScanOf (allTables["region"], {preds
+          +[0]}, {"r_name"});                                            
+      194 +      LogicalOpPtr plan = makeJoin (n, r, {}, {"n_n_name", "r_
+          +name"});                                                      
+      195 +      bool bad = o.check (plan, sumTupleCounts (plan), allTabl
+          +es);                                                          
+      196 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      197 +      QUNIT_IS_TRUE (!bad);                                   
+      198 +    }                                                         
+      199 +  }                                                           
+      200 +  FALLTHROUGH_INTENDED;                                       
+      201 +  if (runOne) break;                                          
+      202 +                                                              
+      203 +  case 8:                                                     
+      204 +  {                                                           
+      205 +    // M1 whose plan scans only nation: region is never scanne
+          +d                                                             
+      206 +    cout << "TEST 8...missing scan rejected..." << flush;     
+      207 +    Optimized o (allTables, query ("M1").sql);                
+      208 +    QUNIT_IS_TRUE (o.ok ());                                  
+      209 +    if (o.ok ()) {                                            
+      210 +      LogicalOpPtr plan = makeScan (allTables, "nation", "n", 
+          +{}, {"n_n_name"});                                            
+      211 +      bool bad = o.check (plan, sumTupleCounts (plan), allTabl
+          +es);                                                          
+      212 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      213 +      QUNIT_IS_TRUE (!bad);                                   
+      214 +    }                                                         
+      215 +  }                                                           
+      216 +  FALLTHROUGH_INTENDED;                                       
+      217 +  if (runOne) break;                                          
+      218 +                                                              
+      219 +  case 9:                                                     
+      220 +  {                                                           
+      221 +    // M2 with r_name = "AMERICA" applied nowhere             
+      222 +    cout << "TEST 9...dropped predicate rejected..." << flush;
+      223 +    Optimized o (allTables, query ("M2").sql);                
+      224 +    QUNIT_IS_TRUE (o.ok ());                                  
+      225 +    if (o.ok ()) {                                            
+      226 +      LogicalOpPtr n = makeScan (allTables, "nation", "n", {},
+          + {"n_n_name"});                                               
+      227 +      LogicalOpPtr r = makeScan (allTables, "region", "r", {},
+          + {"r_r_name"});                                               
+      228 +      LogicalOpPtr plan = makeJoin (n, r, {}, {"n_n_name", "r_
+          +r_name"});                                                    
+      229 +      bool bad = o.check (plan, sumTupleCounts (plan), allTabl
+          +es);                                                          
+      230 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      231 +      QUNIT_IS_TRUE (!bad);                                   
+      232 +    }                                                         
+      233 +  }                                                           
+      234 +  FALLTHROUGH_INTENDED;                                       
+      235 +  if (runOne) break;                                          
+      236 +                                                              
+      237 +  case 10:                                                    
+      238 +  {                                                           
+      239 +    // M2 with r_name = "AMERICA" applied both in the region s
+          +can and at the join                                           
+      240 +    cout << "TEST 10...predicate applied twice rejected..." <<
+          + flush;                                                       
+      241 +    Optimized o (allTables, query ("M2").sql);                
+      242 +    QUNIT_IS_TRUE (o.ok ());                                  
+      243 +    if (o.ok ()) {                                            
+      244 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      245 +      LogicalOpPtr n = makeScan (allTables, "nation", "n", {},
+          + {"n_n_name"});                                               
+      246 +      LogicalOpPtr r = makeScan (allTables, "region", "r", {pr
+          +eds[0]}, {"r_r_name"});                                       
+      247 +      LogicalOpPtr plan = makeJoin (n, r, {preds[0]}, {"n_n_na
+          +me", "r_r_name"});                                            
+      248 +      bool bad = o.check (plan, sumTupleCounts (plan), allTabl
+          +es);                                                          
+      249 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      250 +      QUNIT_IS_TRUE (!bad);                                   
+      251 +    }                                                         
+      252 +  }                                                           
+      253 +  FALLTHROUGH_INTENDED;                                       
+      254 +  if (runOne) break;                                          
+      255 +                                                              
+      256 +  case 11:                                                    
+      257 +  {                                                           
+      258 +    // M3 with the two-table OR applied in the nation scan, wh
+          +ose input does not contain r                                  
+      259 +    cout << "TEST 11...two-table predicate in a scan rejected.
+          +.." << flush;                                                 
+      260 +    Optimized o (allTables, query ("M3").sql);                
+      261 +    QUNIT_IS_TRUE (o.ok ());                                  
+      262 +    if (o.ok ()) {                                            
+      263 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      264 +      LogicalOpPtr n = makeScan (allTables, "nation", "n", {pr
+          +eds[1]}, {"n_n_name", "n_n_regionkey"});                      
+      265 +      LogicalOpPtr r = makeScan (allTables, "region", "r", {},
+          + {"r_r_name", "r_r_regionkey"});                              
+      266 +      LogicalOpPtr plan = makeJoin (n, r, {preds[0]}, {"n_n_na
+          +me", "r_r_name"});                                            
+      267 +      bool bad = o.check (plan, sumTupleCounts (plan), allTabl
+          +es);                                                          
+      268 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      269 +      QUNIT_IS_TRUE (!bad);                                   
+      270 +    }                                                         
+      271 +  }                                                           
+      272 +  FALLTHROUGH_INTENDED;                                       
+      273 +  if (runOne) break;                                          
+      274 +                                                              
+      275 +  case 12:                                                    
+      276 +  {                                                           
+      277 +    // predicates are matched by string: a plan for one parse 
+          +of M3 is checked against a                                    
+      278 +    // second, separate parse, so no predicate object is share
+          +d                                                             
+      279 +    cout << "TEST 12...plan from another parse accepted..." <<
+          + flush;                                                       
+      280 +    Optimized o1 (allTables, query ("M3").sql);               
+      281 +    Optimized o2 (allTables, query ("M3").sql);               
+      282 +    QUNIT_IS_TRUE (o1.ok () && o2.ok ());                     
+      283 +    if (o1.ok () && o2.ok ()) {                               
+      284 +      bool good = o1.check (o2.plan, o2.cost, allTables);     
+      285 +      cout << (good ? "accepted" : "REJECTED") << endl;       
+      286 +      QUNIT_IS_TRUE (good);                                   
+      287 +    }                                                         
+      288 +  }                                                           
+      289 +  FALLTHROUGH_INTENDED;                                       
+      290 +  if (runOne) break;                                          
+      291 +                                                              
+      292 +  case 13:                                                    
+      293 +  {                                                           
+      294 +    // M4 built by hand is accepted; with an extra attribute (
+          +n_n_comment) in the nation                                    
+      295 +    // scan's output it is rejected                           
+      296 +    cout << "TEST 13...extra attribute rejected..." << flush; 
+      297 +    Optimized o (allTables, query ("M4").sql);                
+      298 +    QUNIT_IS_TRUE (o.ok ());                                  
+      299 +    if (o.ok ()) {                                            
+      300 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      301 +      LogicalOpPtr s = makeScan (allTables, "supplier", "s", {
+          +}, {"s_s_name", "s_s_nationkey"});                            
+      302 +      LogicalOpPtr n = makeScan (allTables, "nation", "n", {pr
+          +eds[1]}, {"n_n_nationkey"});                                  
+      303 +      LogicalOpPtr plan = makeJoin (s, n, {preds[0]}, {"s_s_na
+          +me"});                                                        
+      304 +      bool good = o.check (plan, sumTupleCounts (plan), allTab
+          +les);                                                         
+      305 +      LogicalOpPtr nBad = makeScan (allTables, "nation", "n", 
+          +{preds[1]}, {"n_n_nationkey", "n_n_comment"});                
+      306 +      LogicalOpPtr badPlan = makeJoin (s, nBad, {preds[0]}, {"
+          +s_s_name"});                                                  
+      307 +      bool bad = o.check (badPlan, sumTupleCounts (badPlan), a
+          +llTables);                                                    
+      308 +      cout << "correct " << (good ? "accepted" : "REJECTED") <
+          +< ", damaged "                                                
+      309 +        << (bad ? "ACCEPTED" : "rejected") << endl;           
+      310 +      QUNIT_IS_TRUE (good);                                   
+      311 +      QUNIT_IS_TRUE (!bad);                                   
+      312 +    }                                                         
+      313 +  }                                                           
+      314 +  FALLTHROUGH_INTENDED;                                       
+      315 +  if (runOne) break;                                          
+      316 +                                                              
+      317 +  case 14:                                                    
+      318 +  {                                                           
+      319 +    // M4 with s_s_nationkey, which the join needs, missing fr
+          +om the supplier scan                                          
+      320 +    cout << "TEST 14...attribute needed by the join missing re
+          +jected..." << flush;                                          
+      321 +    Optimized o (allTables, query ("M4").sql);                
+      322 +    QUNIT_IS_TRUE (o.ok ());                                  
+      323 +    if (o.ok ()) {                                            
+      324 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      325 +      LogicalOpPtr s = makeScan (allTables, "supplier", "s", {
+          +}, {"s_s_name"});                                             
+      326 +      LogicalOpPtr n = makeScan (allTables, "nation", "n", {pr
+          +eds[1]}, {"n_n_nationkey"});                                  
+      327 +      LogicalOpPtr plan = makeJoin (s, n, {preds[0]}, {"s_s_na
+          +me"});                                                        
+      328 +      bool bad = o.check (plan, sumTupleCounts (plan), allTabl
+          +es);                                                          
+      329 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      330 +      QUNIT_IS_TRUE (!bad);                                   
+      331 +    }                                                         
+      332 +  }                                                           
+      333 +  FALLTHROUGH_INTENDED;                                       
+      334 +  if (runOne) break;                                          
+      335 +                                                              
+      336 +  case 15:                                                    
+      337 +  {                                                           
+      338 +    // M4 with s_s_name, which the SELECT needs, missing from 
+          +the root                                                      
+      339 +    cout << "TEST 15...SELECT attribute missing at the root re
+          +jected..." << flush;                                          
+      340 +    Optimized o (allTables, query ("M4").sql);                
+      341 +    QUNIT_IS_TRUE (o.ok ());                                  
+      342 +    if (o.ok ()) {                                            
+      343 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      344 +      LogicalOpPtr s = makeScan (allTables, "supplier", "s", {
+          +}, {"s_s_name", "s_s_nationkey"});                            
+      345 +      LogicalOpPtr n = makeScan (allTables, "nation", "n", {pr
+          +eds[1]}, {"n_n_nationkey"});                                  
+      346 +      LogicalOpPtr plan = makeJoin (s, n, {preds[0]}, {});    
+      347 +      bool bad = o.check (plan, sumTupleCounts (plan), allTabl
+          +es);                                                          
+      348 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      349 +      QUNIT_IS_TRUE (!bad);                                   
+      350 +    }                                                         
+      351 +  }                                                           
+      352 +  FALLTHROUGH_INTENDED;                                       
+      353 +  if (runOne) break;                                          
+      354 +                                                              
+      355 +  case 16:                                                    
+      356 +  {                                                           
+      357 +    // M2 with the region scan's statistics computed without i
+          +ts predicate (5 tuples, not                                   
+      358 +    // 1); the join's statistics are computed from those, and 
+          +the cost made to match                                        
+      359 +    cout << "TEST 16...wrong scan statistics rejected..." << f
+          +lush;                                                         
+      360 +    Optimized o (allTables, query ("M2").sql);                
+      361 +    QUNIT_IS_TRUE (o.ok ());                                  
+      362 +    if (o.ok ()) {                                            
+      363 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      364 +      LogicalOpPtr n = makeScan (allTables, "nation", "n", {},
+          + {"n_n_name"});                                               
+      365 +      LogicalOpPtr r = makeScan (allTables, "region", "r", {pr
+          +eds[0]}, {"r_r_name"});                                       
+      366 +      vector <ExprTreePtr> none;                              
+      367 +      MyDB_StatsPtr wrong = make_shared <MyDB_Stats> (allTable
+          +s["region"]->alias ("r"))->costSelection (none);              
+      368 +      LogicalOpPtr rBad = withStats (r, wrong);               
+      369 +      LogicalOpPtr plan = makeJoin (n, rBad, {}, {"n_n_name", 
+          +"r_r_name"});                                                 
+      370 +      bool bad = o.check (plan, sumTupleCounts (plan), allTabl
+          +es);                                                          
+      371 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      372 +      QUNIT_IS_TRUE (!bad);                                   
+      373 +    }                                                         
+      374 +  }                                                           
+      375 +  FALLTHROUGH_INTENDED;                                       
+      376 +  if (runOne) break;                                          
+      377 +                                                              
+      378 +  case 17:                                                    
+      379 +  {                                                           
+      380 +    // the join for 8a built by hand is accepted (join 5 tuple
+          +s); with the join's statistics                                
+      381 +    // computed from 8b's predicate order (1 tuple), and the c
+          +ost made to match, rejected                                   
+      382 +    cout << "TEST 17...join statistics from the wrong order re
+          +jected..." << flush;                                          
+      383 +    Optimized o (allTables, SQL_8A);                          
+      384 +    QUNIT_IS_TRUE (o.ok ());                                  
+      385 +    if (o.ok ()) {                                            
+      386 +      auto preds = o.stmt->getQuery ().getAllPredicates ();   
+      387 +      LogicalOpPtr n = makeScan (allTables, "nation", "n", {},
+          + {"n_n_name", "n_n_regionkey"});                              
+      388 +      LogicalOpPtr r = makeScan (allTables, "region", "r", {},
+          + {"r_r_regionkey", "r_r_name"});                              
+      389 +      LogicalOpPtr plan = makeJoin (n, r, {preds[0], preds[1]}
+          +, {"n_n_name"});                                              
+      390 +      QUNIT_IS_TRUE (closeEnough (plan->getStats ()->getTupleC
+          +ount (), 5, 1e-6));                                           
+      391 +      bool good = o.check (plan, sumTupleCounts (plan), allTab
+          +les);                                                         
+      392 +      vector <ExprTreePtr> reversed = {preds[1], preds[0]};   
+      393 +      MyDB_StatsPtr wrong = n->getStats ()->costJoin (reversed
+          +, r->getStats ());                                            
+      394 +      QUNIT_IS_TRUE (closeEnough (wrong->getTupleCount (), 1, 
+          +1e-6));                                                       
+      395 +      LogicalOpPtr badPlan = withStats (plan, wrong);         
+      396 +      bool bad = o.check (badPlan, sumTupleCounts (badPlan), a
+          +llTables);                                                    
+      397 +      cout << "correct " << (good ? "accepted" : "REJECTED") <
+          +< ", damaged "                                                
+      398 +        << (bad ? "ACCEPTED" : "rejected") << endl;           
+      399 +      QUNIT_IS_TRUE (good);                                   
+      400 +      QUNIT_IS_TRUE (!bad);                                   
+      401 +    }                                                         
+      402 +  }                                                           
+      403 +  FALLTHROUGH_INTENDED;                                       
+      404 +  if (runOne) break;                                          
+      405 +                                                              
+      406 +  case 18:                                                    
+      407 +  {                                                           
+      408 +    // tolerance (0.1%, relative): the cost of the (1 < 2) que
+          +ry is 30 + 125 / 3.  Claimed as                               
+      409 +    // 71.6666667 it is accepted; claimed as 71.8 (about 0.19%
+          + off) it is rejected                                          
+      410 +    cout << "TEST 18...tolerance..." << flush;                
+      411 +    Optimized o (allTables, SQL_NO_TABLE);                    
+      412 +    QUNIT_IS_TRUE (o.ok ());                                  
+      413 +    if (o.ok ()) {                                            
+      414 +      bool good = o.check (o.plan, 71.6666667, allTables);    
+      415 +      bool bad = o.check (o.plan, 71.8, allTables);           
+      416 +      cout << "71.6666667 " << (good ? "accepted" : "REJECTED"
+          +) << ", 71.8 "                                                
+      417 +        << (bad ? "ACCEPTED" : "rejected") << endl;           
+      418 +      QUNIT_IS_TRUE (good);                                   
+      419 +      QUNIT_IS_TRUE (!bad);                                   
+      420 +    }                                                         
+      421 +  }                                                           
+      422 +  FALLTHROUGH_INTENDED;                                       
+      423 +  if (runOne) break;                                          
+      424 +                                                              
+      425 +  case 19:                                                    
+      426 +  {                                                           
+      427 +    // a null plan                                            
+      428 +    cout << "TEST 19...null plan rejected..." << flush;       
+      429 +    Optimized o (allTables, query ("M6").sql);                
+      430 +    QUNIT_IS_TRUE (o.ok ());                                  
+      431 +    if (o.ok ()) {                                            
+      432 +      bool bad = o.check (nullptr, 0, allTables);             
+      433 +      cout << (bad ? "ACCEPTED" : "rejected") << endl;        
+      434 +      QUNIT_IS_TRUE (!bad);                                   
+      435 +    }                                                         
+      436 +  }                                                           
+      437 +  FALLTHROUGH_INTENDED;                                       
+      438 +  if (runOne) break;                                          
+      439 +                                                              
+      440    default:
+      441      break;
+      442    }
+
+⏺ Now I'll update the build script so it can also build the Stage 2 tests and
+  the provided OptQUnit tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Both built. I'll also check my new files for warnings, since the script's
+  warning filter only looked at the Stage 1 files.
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ The tolerance conflict failed as expected, and it's the only failure besides
+  Stage 3's memoization test. Next I'll check that each hand-built bad plan is
+  rejected for its intended reason. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I've written the checker and the 19 tests you approved. Everything passes
+  except the cost-off-by-one rejection, and that failure comes from the 0.1%
+  tolerance (open question below).
+
+  ┌──────────────────────┬──────────────────────────────────────────────────┐
+  │        Suite         │                      Result                      │
+  ├──────────────────────┼──────────────────────────────────────────────────┤
+  │ Stage 2 tests        │ 65 of 66 checks pass. Test 1 fails: E3 with cost │
+  │                      │  + 1 is accepted.                                │
+  ├──────────────────────┼──────────────────────────────────────────────────┤
+  │ OptQUnit, Stage 2    │ Test 4 passes: all 21 example plans are          │
+  │ tests (4 and 5)      │ accepted. Test 5 fails: E4 with cost + 1 is      │
+  │                      │ accepted.                                        │
+  ├──────────────────────┼──────────────────────────────────────────────────┤
+  │ OptQUnit, Stage 3    │ Fails, as expected until memoization exists:     │
+  │ test (6)             │ 4501 calls with memoization on and with it off.  │
+  ├──────────────────────┼──────────────────────────────────────────────────┤
+  │ Stage 1 tests        │ All 186 still pass.                              │
+  └──────────────────────┴──────────────────────────────────────────────────┘
+
+  I also printed the violation messages for every plan that should be rejected.
+  Each one is flagged for the rule its test targets: the wrong alias count, the
+  predicate in the wrong place, the wrong schema, or the wrong statistics.
+
+  How checkPlan follows your answers (in PlanChecker.cc
+  (Main/Execution/source/PlanChecker.cc)):
+  - Which pair a scan reads:
+    - A scan matches a (table, alias) pair from getTables() only if both of
+      these hold:
+      - Its input table has that table's name.
+      - Its attributes are exactly the base table's attributes, each with alias_
+        in front.
+    - Nothing is split at an underscore.
+    - An un-aliased table, or a table under the wrong alias, matches no pair and
+      is reported.
+  - Scans: each alias must be scanned exactly once.
+  - Predicate placement: a predicate is accepted only if every alias it refers
+    to (by referencesTable) is among the aliases under its op.
+  - Predicate counts:
+    - Predicates are compared by toString(), and the counts must match exactly.
+    - A missing predicate, a repeated one, or one that isn't in the query is
+      each reported.
+    - The check keeps going after a violation so every violation gets printed.
+  - Schemas:
+    - The root must output exactly the SELECT and GROUP BY attributes.
+    - Any other op must output exactly what its parent needs from it: the
+      parent's output plus whatever the parent's predicates use, restricted to
+      that op's own tables.
+  - Statistics:
+    - At a scan, the checker applies costSelection with the scan's predicates to
+      the input table's stats.
+    - At a join, it calls costJoin on the stats it recomputed for the two
+      inputs.
+    - It then compares the tuple count and every attribute's distinct-value
+      count.
+  - Cost: the claimed tuple counts of every scan and join are summed and
+    compared with claimedCost.
+  - Tolerance: all comparisons use one relative tolerance, CHECK_TOLERANCE =
+    0.001.
+
+  I added plan-building helpers (makeScan, makeScanOf, makeJoin, withStats) to
+  TestHelpers.h (Main/OptTest/headers/TestHelpers.h). The tests are in
+  StudentQUnitStage2.cc (Main/OptTest/source/StudentQUnitStage2.cc). Only the
+  three files Stage 2 allows were changed.
+
+  Open decision: with a 0.1% relative tolerance, a cost that is off by 1 out of
+  about 500,000 (E3) or 2.6 million (E4) is accepted. Your test 1 and the
+  provided OptQUnit test 5 both require it to be rejected. How should this
+  conflict be resolved?
+
+  After that comes Stage 2's breaking-change round, including the "checker no
+  longer compares the cost" change you saved for this stage. And please add this
+  exchange to PROMPTS.md.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/victorialiu/Coding__Projects/comp530/COMP432_A7/A7/PROMPTS.md in the
+  IDE. This may or may not be related to the current task.</ide_opened_file>
+
+❯ We can make the 0.1% relative tolerance even stricter to something like 10e-6
+
+  Here are the breaking tests:
+  The checker no longer compares the cost to see if it is correct
+  The checker no longer examines whether every op's output schema contains
+  exactly the attributes needed above it, or it doesn't check that the
+  attributes below a join need the associated input and attribute
+
+  Apply these tests one at a time, run all of the suites after each breaking
+  change, verify there is a test that finds the error, and undo the breaking
+  change before the next mutation.
+
+⏺ I'll set the tolerance to 10e-6 exactly as you wrote it, run all the suites
+  for a baseline, and then do the breaking changes one at a time.
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanChec
+        ker.cc)
+  ⎿  Added 1 line, removed 1 line
+      11  // violation you find, and return true only if there were none.
+      12 
+      13  // relative tolerance used for every comparison of doubles (sta
+          tistics and the cost)
+      14 -static const double CHECK_TOLERANCE = 0.001;                   
+      14 +static const double CHECK_TOLERANCE = 10e-6;                   
+      15 
+      16  static bool withinTolerance (double a, double b) {
+      17    if (a == b)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The 10e-6 change didn't fix the off-by-one tests, which already failed at
+  baseline, so a breaking change only counts as caught if another check also
+  fails. Next I'll go through the breaking changes, starting with the checker no
+  longer comparing cost. · summary
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanChec
+        ker.cc)
+  ⎿  Added 1 line, removed 1 line
+      239        ctx.violation ("predicate " + p.first + " is not one of 
+           the query's predicates");
+      240 
+      241    // the tuple counts of all of the ops sum to the claimed cos
+           t
+      242 -  if (!withinTolerance (ctx.sumOfTuples, claimedCost))        
+      242 +  if (false)    // BREAKING CHANGE 1: the cost is no longer co
+          +mpared                                                        
+      243      ctx.violation ("the ops' tuple counts sum to " + to_string
+            (ctx.sumOfTuples) +
+      244        ", but the claimed cost is " + to_string (claimedCost));
+      245 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Caught: line 419 is test 18, where a claimed cost of 71.8 is now accepted.
+  Undoing:
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanChec
+        ker.cc)
+  ⎿  Added 1 line, removed 1 line
+      239        ctx.violation ("predicate " + p.first + " is not one of 
+           the query's predicates");
+      240 
+      241    // the tuple counts of all of the ops sum to the claimed cos
+           t
+      242 -  if (false)    // BREAKING CHANGE 1: the cost is no longer co
+          -mpared                                                        
+      242 +  if (!withinTolerance (ctx.sumOfTuples, claimedCost))        
+      243      ctx.violation ("the ops' tuple counts sum to " + to_string
+            (ctx.sumOfTuples) +
+      244        ", but the claimed cost is " + to_string (claimedCost));
+      245 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Back to the baseline. Breaking change 2 has two parts, so I'll apply each
+  separately.
+
+  2a: the checker no longer checks any op's output schema.
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanChec
+        ker.cc)
+  ⎿  Added 1 line
+      89  static void checkSchema (LogicalOpPtr op, set <string> &neededA
+          bove, set <string> &available,
+      90    string opName, PlanCheckContext &ctx) {
+      91 
+      92 +  return;       // BREAKING CHANGE 2a: output schemas are no lo
+         +nger checked                                                   
+      93    set <string> expected;
+      94    for (auto &a : neededAbove)
+      95      if (available.count (a) > 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Caught by tests 13, 14 and 15 (lines 311, 330, 349). Undoing, then applying
+  2b.
+
+  2b: a join's inputs are no longer required to output the attributes the join's
+  own predicates use.
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanChec
+        ker.cc)
+  ⎿  Removed 1 line
+      89  static void checkSchema (LogicalOpPtr op, set <string> &neededA
+          bove, set <string> &available,
+      90    string opName, PlanCheckContext &ctx) {
+      91 
+      92 -  return;       // BREAKING CHANGE 2a: output schemas are no lo
+         -nger checked                                                   
+      92    set <string> expected;
+      93    for (auto &a : neededAbove)
+      94      if (available.count (a) > 0)
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanChec
+        ker.cc)
+  ⎿  Added 3 lines, removed 2 lines
+      175      set <string> needed;
+      176      for (auto &a : op->getOutputTable ()->getSchema ()->getAtt
+           s ())
+      177        needed.insert (a.first);
+      178 -    for (auto &a : attsReferenced (join->getPredicates (), ctx
+          -))                                                            
+      179 -      needed.insert (a);                                      
+      178 +    // BREAKING CHANGE 2b: the join's predicate attributes are
+          + not needed from its inputs                                   
+      179 +    // for (auto &a : attsReferenced (join->getPredicates (), 
+          +ctx))                                                         
+      180 +    //  needed.insert (a);                                    
+      181 
+      182      CheckedOp left = checkOp (join->getLeftInput (), needed, c
+           tx);
+      183      CheckedOp right = checkOp (join->getRightInput (), needed,
+            ctx);
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Caught, and broadly. Every correct plan with a join is now rejected, because
+  its inputs' join keys are reported as "not needed above it". Undoing and
+  confirming the baseline:
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanChec
+        ker.cc)
+  ⎿  Added 2 lines, removed 3 lines
+      175      set <string> needed;
+      176      for (auto &a : op->getOutputTable ()->getSchema ()->getAtt
+           s ())
+      177        needed.insert (a.first);
+      178 -    // BREAKING CHANGE 2b: the join's predicate attributes are
+          - not needed from its inputs                                   
+      179 -    // for (auto &a : attsReferenced (join->getPredicates (), 
+          -ctx))                                                         
+      180 -    //  needed.insert (a);                                    
+      178 +    for (auto &a : attsReferenced (join->getPredicates (), ctx
+          +))                                                            
+      179 +      needed.insert (a);                                      
+      180 
+      181      CheckedOp left = checkOp (join->getLeftInput (), needed, c
+           tx);
+      182      CheckedOp right = checkOp (join->getRightInput (), needed,
+            ctx);
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The tests caught both breaking changes, and I've undone each one. The
+  tolerance change didn't fix the off-by-one tests, so that question is still
+  open (below).
+
+  Tolerance: I set CHECK_TOLERANCE = 10e-6 in PlanChecker.cc
+  (Main/Execution/source/PlanChecker.cc), exactly as you wrote it. Note that
+  10e-6 equals 1e-5. The cost + 1 cases are still accepted, because their
+  relative error is smaller than that:
+
+  ┌───────┬───────────┬────────────────────────────┐
+  │ Query │   Cost    │ Relative error of cost + 1 │
+  ├───────┼───────────┼────────────────────────────┤
+  │ E3    │ 500073    │ about 2.0e-6               │
+  ├───────┼───────────┼────────────────────────────┤
+  │ E4    │ 2,610,256 │ about 3.8e-7               │
+  └───────┴───────────┴────────────────────────────┘
+
+  So at that tolerance, three checks fail in every run, including the baseline:
+  - Stage 2 test 1 (E3 with cost + 1 is accepted)
+  - OptQUnit test 5 (E4 with cost + 1 is accepted)
+  - OptQUnit test 6 (memoization, which is Stage 3)
+
+  I counted a breaking change as caught only if some other check also failed.
+
+  Breaking-change round. After each change I rebuilt and ran all three suites
+  (Stage 1, Stage 2, OptQUnit), then undid the change and reran them. Each undo
+  brought the results back to the baseline.
+
+  Change: 1. The cost is no longer compared
+  New failures: Stage 2: 1
+  Caught by: Test 18: a claimed cost of 71.8 is accepted
+  ────────────────────────────────────────
+  Change: 2a. Output schemas are no longer checked
+  New failures: Stage 2: 3
+  Caught by: Tests 13, 14, 15: the extra attribute in a scan, the join
+    attribute missing from a scan, and the SELECT attribute missing at the
+    root are all accepted
+  ────────────────────────────────────────
+  Change: 2b. A join's inputs are no longer required to output what the join's
+    predicates use
+  New failures: Stage 2: 21; OptQUnit: 5
+  Caught by: Test 2 and most of the others, plus OptQUnit tests 1–4 and 6
+
+  Change 2b was caught in a different way. The checker now calls each correct
+  plan's join keys "not needed above it", so it rejects nearly every correct
+  plan with a join (only 6 of the 21 examples are accepted). Change 1 was caught
+  by only one test, test 18.
+
+  Stage 1 stayed at 186/186 throughout. No breaking-change code is left in
+  PlanChecker.cc.
+
+  Open decision: what tolerance should the checker use, given that the relative
+  error of E4's cost + 1 is about 3.8e-7?
+
+  Please also record this round in PROMPTS.md.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/victorialiu/Coding__Projects/comp530/COMP432_A7/A7/PROMPTS.md in the
+  IDE. This may or may not be related to the current task.</ide_opened_file>
+
+❯ Can you change it such that a cost of being off by 1 isn't accepted
+
+⏺ I haven't changed anything yet. Making that change means picking a tolerance
+  value, and your Stage 2 rules leave that choice to you.
+
+  Here is why a value is needed. A relative tolerance t accepts any cost that is
+  off by 1 when the true cost is above 1/t. So the smaller the tolerance, the
+  larger the costs it still lets through:
+
+  ┌───────┬────────────┬────────────────────────────┐
+  │ Query │    Cost    │ Relative error of cost + 1 │
+  ├───────┼────────────┼────────────────────────────┤
+  │ E3    │ 500,073    │ about 2.0e-6               │
+  ├───────┼────────────┼────────────────────────────┤
+  │ E4    │ 2,610,256  │ about 3.8e-7               │
+  ├───────┼────────────┼────────────────────────────┤
+  │ E7    │ 15,202,521 │ about 6.6e-8               │
+  └───────┴────────────┴────────────────────────────┘
+
+  Each row's off-by-one is rejected only if the tolerance is below the error in
+  that row.
+
+  Two open decisions:
+  1. Cost tolerance. What tolerance should the comparison of the summed tuple
+     counts with claimedCost use, so that a cost off by 1 is not accepted?
+  2. Statistics tolerance. Do the tuple-count and distinct-value comparisons use
+     that same tolerance, or a different one?
+
+❯ <ide_opened_file>The user opened the file
+  /Users/victorialiu/Coding__Projects/comp530/COMP432_A7/A7/PROMPTS.md in the
+  IDE. This may or may not be related to the current task.</ide_opened_file>
+
+❯ We can do 1e-10 in that case
+
+⏺ I'll set the single CHECK_TOLERANCE constant to 1e-10. Because the cost and
+  statistics comparisons share that constant, the statistics will use 1e-10 too;
+  tell me if you want them different.
+
+  This also affects test 18. A claimed cost of 71.6666667 is about 4.7e-10 away
+  from the true 30 + 125/3, so 1e-10 would reject it. I'll change test 18 to
+  accept the exact hand-computed value, 30 + 125.0 / 3, and to reject both
+  71.6666667 and 71.8.
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanChec
+        ker.cc)  ⎿  Added 1 line, removed 1 line
+      11  // violation you find, and return true only if there were none.
+      12 
+      13  // relative tolerance used for every comparison of doubles (sta
+          tistics and the cost)
+      14 -static const double CHECK_TOLERANCE = 10e-6;                   
+      14 +static const double CHECK_TOLERANCE = 1e-10;                   
+      15 
+      16  static bool withinTolerance (double a, double b) {
+      17    if (a == b)
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/OptTest/source/StudentQUn
+        itStage2.cc)
+  ⎿  Added 8 lines, removed 4 lines
+      405 
+      406    case 18:
+      407    {
+      408 -    // tolerance (0.1%, relative): the cost of the (1 < 2) que
+          -ry is 30 + 125 / 3.  Claimed as                               
+      409 -    // 71.6666667 it is accepted; claimed as 71.8 (about 0.19%
+          - off) it is rejected                                          
+      408 +    // tolerance (1e-10, relative): the cost of the (1 < 2) qu
+          +ery is 30 + 125 / 3, which                                    
+      409 +    // involves the inexact fraction 1/3.  Claimed as 30 + 125
+          +.0 / 3 it is accepted; claimed as                             
+      410 +    // 71.6666667 (about 4.7e-10 off, relative) or 71.8 it is 
+          +rejected                                                      
+      411      cout << "TEST 18...tolerance..." << flush;
+      412      Optimized o (allTables, SQL_NO_TABLE);
+      413      QUNIT_IS_TRUE (o.ok ());
+      414      if (o.ok ()) {
+      414 -      bool good = o.check (o.plan, 71.6666667, allTables);    
+      415 +      bool good = o.check (o.plan, 30 + 125.0 / 3, allTables);
+      416 +      bool rounded = o.check (o.plan, 71.6666667, allTables); 
+      417        bool bad = o.check (o.plan, 71.8, allTables);
+      416 -      cout << "71.6666667 " << (good ? "accepted" : "REJECTED"
+          -) << ", 71.8 "                                                
+      418 +      cout << "30 + 125 / 3 " << (good ? "accepted" : "REJECTE
+          +D") << ", 71.6666667 "                                        
+      419 +        << (rounded ? "ACCEPTED" : "rejected") << ", 71.8 "   
+      420          << (bad ? "ACCEPTED" : "rejected") << endl;
+      421        QUNIT_IS_TRUE (good);
+      422 +      QUNIT_IS_TRUE (!rounded);                               
+      423        QUNIT_IS_TRUE (!bad);
+      424      }
+      425    }
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ With the tolerance now at 1e-10, an off-by-one cost is rejected in both E3 and
+  E4 tests. The violation messages only show 6 digits, so I'm going to print
+  more of them. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanChec
+        ker.cc)
+  ⎿  Added 7 lines
+      13  // relative tolerance used for every comparison of doubles (sta
+          tistics and the cost)
+      14  static const double CHECK_TOLERANCE = 1e-10;
+      15 
+      16 +// a double, printed with enough digits to show differences at 
+         +the tolerance                                                  
+      17 +static string fmt (double d) {                                 
+      18 +  ostringstream out;                                           
+      19 +  out << setprecision (15) << d;                               
+      20 +  return out.str ();                                           
+      21 +}                                                              
+      22 +                                                               
+      23  static bool withinTolerance (double a, double b) {
+      24    if (a == b)
+      25      return true;
+
+⏺ Update(~/Coding__Projects/comp530/COMP432_A7/A7/Main/Execution/source/PlanChec
+        ker.cc)
+  ⎿  Added 2 lines
+       3 
+       4  #include "ParserTypes.h"
+       5  #include <cmath>
+       6 +#include <iomanip>                                             
+       7 +#include <sstream>                                             
+       8  #include <map>
+       9  #include <set>
+      10 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ A cost that is off by 1 is now rejected. CHECK_TOLERANCE in PlanChecker.cc
+  (Main/Execution/source/PlanChecker.cc) is 1e-10, and the statistics
+  comparisons share that constant, so they use 1e-10 as well.
+
+  ┌──────────┬───────────────────────────────────────────────────────────────┐
+  │  Suite   │                            Result                             │
+  ├──────────┼───────────────────────────────────────────────────────────────┤
+  │ Stage 1  │ 186/186 pass                                                  │
+  ├──────────┼───────────────────────────────────────────────────────────────┤
+  │ Stage 2  │ 67/67 pass; test 1 now rejects E3 with cost + 1               │
+  ├──────────┼───────────────────────────────────────────────────────────────┤
+  │          │ 15/16 pass; test 5 now rejects E4 with cost + 1. The one      │
+  │ OptQUnit │ failure is test 6, the memoization test, which waits on Stage │
+  │          │  3.                                                           │
+  └──────────┴───────────────────────────────────────────────────────────────┘
+
+  Two other changes came with this:
+  - Test 18 in StudentQUnitStage2.cc (Main/OptTest/source/StudentQUnitStage2.cc)
+    now:
+    - accepts the exact hand-computed 30 + 125.0 / 3;
+    - rejects 71.6666667, which is about 4.7e-10 off, relative;
+    - rejects 71.8.
+
+    At 1e-10, the approved claim of 71.6666667 would otherwise have been
+    rejected.
+  - Violation messages now print 15 significant digits instead of 6, so a
+    message shows the actual difference. Before, test 18's message read
+    "71.666667 vs 71.666667".
+
+  The breaking-change round you just saw ran at the 10e-6 tolerance. At 1e-10,
+  breaking change 1 (no cost comparison) would also be caught by test 1 and
+  OptQUnit test 5. I can rerun the round at the new tolerance if you want it
+  recorded that way. Please add the tolerance decision and this exchange to
+  PROMPTS.md.

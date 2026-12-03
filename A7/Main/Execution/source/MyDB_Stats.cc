@@ -30,7 +30,7 @@ double MyDB_Stats :: getAttVals (string forMe) {
 
 MyDB_Stats :: MyDB_Stats (MyDB_TablePtr inTable) {
 	for (auto a : inTable->getSchema ()->getAtts ()) {
-		allAtts.push_back (make_pair (inTable->getDistinctValues (a.first), a.first));
+		allAtts.push_back (make_pair (inTable->getDistinctValues (a.first), a.first)); // bookmark - so we're not estimating here
 	}
 	tupleCount = inTable->getTupleCount ();
 }
@@ -50,7 +50,7 @@ MyDB_StatsPtr MyDB_Stats :: costSelection (vector <ExprTreePtr> &allDisjunctions
 	ExprTreePtr myActualExpr = myExpr;
 	MyDB_StatsPtr temp = make_shared <MyDB_Stats> ();	
 
-	// see if it's an OR
+	// see if it's an OR // bookmark - why do we only get the RHS?
 	if (myExpr->isOr ()) {
 		// get the RHS, which is the comparison
 		myActualExpr = myExpr->getRHS ();	
@@ -72,7 +72,8 @@ MyDB_StatsPtr MyDB_Stats :: costSelection (vector <ExprTreePtr> &allDisjunctions
 			} else {
 				ID = myActualExpr->getRHS ()->getId ();
 			}
-			temp->tupleCount = tupleCount / getAttVals (ID);
+			temp->tupleCount = tupleCount / getAttVals (ID); // 1/V
+			// this is following the alternative RA presented in class
 			for (auto &b: allAtts) {
 				pair <double, string> newOne;
 				if (b.second == ID) {
